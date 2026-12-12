@@ -1,0 +1,150 @@
+import json,re
+from hashlib import sha256
+from pathlib import Path
+from .sources import compact
+
+RULES=json.loads(Path(__file__).with_name("rules.json").read_text(encoding="utf-8"))
+STAGES={r["key"]:r for r in RULES["stages"]}
+
+def reference(file, page=None, excerpt="", file_id=None, section=None):
+    return {"file":file,"page":page,"excerpt":excerpt,"file_id":file_id,"section":section}
+
+def find(pages, pattern):
+    for i,raw in enumerate(pages,1):
+        m=re.search(pattern,compact(raw),re.I)
+        if m: return i,m
+    return None
+
+def analyze_drawing(d, data):
+    pages=d["pages"]
+    def ev(pattern, label, value=None, caution=None):
+        hit=find(pages,pattern)
+        if not hit: return None
+        page,m=hit
+        return {"label":label,"value":value or m.group(0),"review":caution,
+                "source":reference(d["name"],page,m.group(0),d["id"])}
+    text_layer=bool(" ".join(pages).strip())
+    name=ev(r"(?:Вал|Корпус)\s+[0-9]+(?![0-9-])","Обозначение")
+    material=ev(r"(?:Сталь\s+[A-Za-zА-Яа-яЁё0-9]+|ВЧ[\s-]*\d{2})\s+ГОСТ\s+\d+\s*-\s*\d{2,4}(?=[,.\sА-Яа-я]|$)","Материал")
+    # pypdf may glue mass to the standard (e.g. …-713,59). Keep a match only when the title block format is recoverable.
+    if not material:
+        material=ev(r"(?:Сталь\s+[A-Za-zА-Яа-яЁё0-9]+|ВЧ[\s-]*\d{2})\s+ГОСТ\s+(?:4543-2016|4543-71|7293-85)","Материал")
+    if material:
+        repair=re.match(r"(.*(?:4543-2016|4543-71|7293-85))",material["value"])
+        if repair: material["value"]=repair[1]
+    purpose=None
+    options=[]
+    if name:
+        nv=name["value"]
+        txt=" ".join(data["task"]["paragraphs"])
+        mentioned=re.search(r"Черт[её]ж\s+"+re.escape(nv)+r"\s*[–—-]\s*для расчета использовать исполнение\s+(\d+)\s+рис\.?\s*(\d+)",txt,re.I)
+        if mentioned and not d.get("uploaded"):
+            purpose={"variant":mentioned[1],"figure":mentioned[2],
+                     "source":reference(data["task"]["file"],excerpt=mentioned[0])}
+        options=sorted({m.group(0) for pg in pages for m in re.finditer(re.escape(nv)+r"-\d{2}(?!\d)",pg)})
+    facts=[v for v in (name,material) if v]
+    if purpose:
+        facts.append({"label":"Исполнение по ТЗ","value":f'{purpose["variant"]}, рис. {purpose["figure"]}',
+                      "source":purpose["source"],"review":"Остальные исполнения не включены автоматически."})
+    material_text=material["value"] if material else ""
+    casting=ev(r"Отливка.{0,30}?класса.{0,30}?группы\s*[а-яё]","Тип заготовки по чертежу")
+    heat=ev(r"Азотировать.{0,95}?(?=Хрупкость)","Азотирование",
+            caution="Проверьте символы и границы требования на самом чертеже.")
+    drawing_type="casting" if casting else ("shaft" if material_text.lower().startswith("сталь") and name and name["value"].startswith("Вал") else None)
+    if not drawing_type: notes=["Не определён тип детали. Нет права строить маршрут по одному названию файла."]
+    else: notes=[]
+    if not text_layer: notes.append("Текстовый слой не найден. Нужна ручная разметка или OCR, которого в этой версии нет.")
+    if not material: notes.append("Материал не распознан надёжно. Проверьте основную надпись.")
+    if options and not purpose:
+        notes.append("На чертеже несколько исполнений: "+", ".join(options)+". До выбора исполнения варианты маршрута не утверждаются.")
+    for feat in (casting,heat):
+        if feat: facts.append(feat)
+    # Feature values are extracted from evidence. Limit variant-specific features to the task-selected drawing view.
+    spline=None
+    if purpose and purpose["figure"]=="1":
+        found={}
+        for page,tokens in enumerate(d.get("fragments",[]),1):
+            for ix,t in enumerate(tokens):
+                if not re.fullmatch(r"[0-9]+[xх×][a-zA-Z][0-9]+[xх×][0-9]+(?:[.,][0-9]+)?[xх×][0-9]+[a-zA-Z]",t,re.I): continue
+                standard=next((x for x in tokens[ix+1:ix+4] if re.fullmatch(r"ГОСТ\s*6033[-–]80",x,re.I)),None)
+                if standard: found[(t,standard)]=page
+        if len(found)==1:
+            (code,standard),pg=next(iter(found.items()))
+            spline={"label":"Наружные шлицы","value":code+" · "+standard,
+                    "review":"Связку выноски с исполнением проверьте на рис. 1.",
+                    "source":reference(d["name"],pg,code+" "+standard,d["id"],"Рис. 1")}
+            facts.append(spline)
+        elif re.search("шлицев",txt,re.I):
+            notes.append("ТЗ указывает шлицы, но не выделена ровно одна однозначная выноска. Подбор приостановлен.")
+    thread=ev(r"M\s*\d{1,3}(?:[xх×]\d{1,2}(?:[.,]\d+)?)?\s*[-–]\s*[4-8][HhНнgG]",
+              "Резьба (пример обнаруженной выноски)",caution="Не является полным перечнем резьб.")
+    if thread and not (options and not purpose): facts.append(thread)
+    pocket=ev(r"Ø\s*\d{1,3}(?:[.,]\d+)?\s*[HНhk]\s*[5-9]\b","Посадочная поверхность (пример выноски)",
+              caution="Границы поверхности и единицы сверить на PDF.")
+    if pocket and not (options and not purpose): facts.append(pocket)
+    outer=ev(r"Ø\s*\d{1,3}(?:[.,]\d+)?\s*k\s*[5-9]\b","Наружная цилиндрическая посадка (пример)",
+             caution="Это размер готовой поверхности, не режущий диаметр заготовки.")
+    if outer and drawing_type=="shaft" and not (options and not purpose): facts.append(outer)
+    if drawing_type=="casting":
+        s=ev(r"7293-85(?P<m>\d{1,3},\d{1,3})","Масса готовой детали")
+        if s:
+            s["value"]=re.search(r"7293-85(\d{1,3},\d{1,3})",s["value"])[1]+" кг"
+            s["review"]="Не использовать вместо массы необработанной отливки."
+            facts.append(s)
+    blank=None
+    if drawing_type:
+        typed="Отливка по чертежу" if casting else "Стальной прокат или поковка: сравнить варианты"
+        key="cast" if casting else "blank"
+        blank={"title":typed,"method":RULES["method"]["blank"] if ".djvu" in data["curated"] else None,
+               "source":reference(data["curated"][".doc"],section="Литейный участок №9" if casting else "Термозаготовительный участок №1",
+                                  excerpt=RULES["plant_notes"][key]) if ".doc" in data["curated"] else None,
+               "drawing_evidence":(casting or material)["source"] if (casting or material) else None}
+    order=[]
+    if drawing_type=="casting": order=["blank","mill","bore","thread" if thread else None,"control"]
+    if drawing_type=="shaft":
+        order=["blank","turn","bore" if pocket else None,"thread" if thread and (purpose or not options) else None,
+               "spline" if spline else None,"heat" if heat else None,"finish","control"]
+    stages=[]
+    for stage in dict.fromkeys(k for k in order if k):
+        rule=STAGES[stage]
+        machine_keyword=rule["machine"]
+        if stage=="blank":
+            machine_keyword="литейн|формов|смеситель|плавильн" if casting else "отрезн|ленточнопильн|ковочн"
+        candidates=machine_candidates(data,machine_keyword)
+        rows=stock_candidates(data,rule["tool"],n=5,cut=(stage!="control"))
+        evidence={"heat":heat,"thread":thread,"spline":spline}.get(stage)
+        if stage=="blank": evidence=casting or material
+        stages.append({"id":stage,"number":f"{(len(stages)+1)*5:03d}","title":rule["title"],
+          "source":evidence["source"] if evidence else None,
+          "status":"черновик" if candidates else "недостаточно данных",
+          "equipment":candidates,"tools":rows,"needs":rule["needs"],"unit_min":None,"setup_min":None})
+    notes.append("Маршрут предварительный. Для выпуска нужны полная разметка чертежа, паспортные ограничения, оснастка и подтверждённые заводские нормативы.")
+    return {"id":d["id"],"file":d["name"],"title":name["value"] if name else d["name"],
+            "facts":facts,"issues":notes,"blank":blank,"operations":stages,"variant":purpose,
+            "stock_date":data["stock"]["date"],"draft_only":True}
+
+def machine_candidates(data, pattern):
+    rows=[]
+    for line in data["equipment"]:
+        s=line["line"]
+        if not re.search(pattern,s,re.I): continue
+        if not re.search(r"[0-9]",s): continue
+        if "ким global" not in s.lower() and not re.search(r"(?:[a-zа-я][0-9]{2,}|[0-9][a-zа-я][0-9]|[0-9]{3,}[a-zа-я]|[0-9]{4,}(?:\s|$))",s,re.I): continue
+        if any(s==r["excerpt"] for r in rows): continue
+        rows.append({**reference(line["file"],line["page"],s,line["id"]), "key": stable_key(line["id"],line["page"],s)})
+    return rows[:5]
+
+def stock_candidates(data, pattern,n=20,cut=False):
+    if not pattern: return []
+    out=[]
+    for row in data["stock"]["rows"]:
+        title=row["name"]
+        if not re.search(pattern,title,re.I): continue
+        if cut and (row["quantity"]<=0 or re.search(r"калибр|контрол|кольцо|пробк",title,re.I)): continue
+        out.append({**row,"key":stable_key(data["stock"]["file"],row["sheet"],row["row"],title,row["quantity"]),"source":reference(data["stock"]["file"],section=f'{row["sheet"]}!A{row["row"]}:B{row["row"]}',excerpt=title)})
+        if len(out)==n: break
+    return out
+
+
+def stable_key(*pieces):
+    return sha256(json.dumps(pieces,ensure_ascii=False).encode()).hexdigest()[:24]

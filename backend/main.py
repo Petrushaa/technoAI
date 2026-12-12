@@ -1,0 +1,196 @@
+from datetime import datetime, timezone
+from hashlib import sha256
+from pathlib import Path
+import json,re,sqlite3
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, Response
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from pydantic import BaseModel, Field
+from .sources import ROOT, bundle, resolve_files, get_id, read_pdf, TECH_PDF
+from .engine import RULES, analyze_drawing, stock_candidates
+from .calc import AllowanceInput, TurningInput, NormInput, allowance, turning, norm, DEMO
+from .export import route_workbook
+from .public_norms import PublicInput, public_estimate, example, CATALOG
+
+app=FastAPI(title="TechnoAI • локальный помощник технолога",docs_url=None,redoc_url=None)
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1","localhost"])
+DB=ROOT/"runtime"/"reviews.sqlite3"
+OK_ORIGIN=re.compile(r"^https?://(?:127\.0\.0\.1|localhost)(?::[0-9]{1,5})?$", re.I)
+
+@app.middleware("http")
+async def local_write(request:Request, call_next):
+    origin=request.headers.get("origin")
+    if request.method not in ("GET","HEAD","OPTIONS") and origin and not OK_ORIGIN.fullmatch(origin):
+        return Response("Local requests only",status_code=403)
+    length=request.headers.get("content-length","0")
+    if len(length)>10 or not length.isascii() or not length.isdecimal(): return Response("Invalid length",status_code=400)
+    if request.method not in ("GET","HEAD","OPTIONS") and int(length)>TECH_PDF+131072:
+        return Response("File too large",status_code=413)
+    response=await call_next(request)
+    response.headers["X-Content-Type-Options"]="nosniff"
+    response.headers["Cache-Control"]="no-store"
+    return response
+
+class DraftInput(BaseModel):
+    operation:str=Field(max_length=45)
+    note:str=Field(default="",max_length=2000)
+    transitions:str=Field(default="",max_length=3000)
+    machine_key:str|None=Field(default=None,max_length=24)
+    tool_key:str|None=Field(default=None,max_length=24)
+    checked:bool=False
+    calculation:TurningInput|None=None
+    norm:NormInput|None=None
+    public:PublicInput|None=None
+    source_revision:str|None=Field(default=None,max_length=64)
+
+def get_project(doc_id):
+    data=bundle()
+    d=next((x for x in data["drawings"] if x["id"]==doc_id),None)
+    if not d: raise HTTPException(404,"Чертёж не найден в комплекте")
+    return d,data
+
+def doc_fingerprint(d,data):
+    rule_hash=sha256(json.dumps(RULES,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+    return sha256(f'{d["sha256"]}:{data["source_version"]}:{rule_hash}:{CATALOG["version"]}:time-v2'.encode()).hexdigest()
+
+def drafts(doc_id, d, data):
+    if not DB.exists(): return {}
+    fingerprint=doc_fingerprint(d,data)
+    with sqlite3.connect(DB) as con:
+        try:
+            rows=con.execute("SELECT operation, content, updated, signature FROM draft WHERE document=? ORDER BY updated DESC, rowid DESC",
+                             (doc_id,)).fetchall()
+        except sqlite3.OperationalError as exc:
+            if "no such table" not in str(exc): raise
+            return {}
+    out={}
+    for k,v,u,sig in rows:
+        rec={**json.loads(v),"updated":u,"stale":sig!=fingerprint}
+        if k not in out or (out[k]["stale"] and not rec["stale"]):out[k]=rec
+    return out
+
+@app.get("/api/health")
+def health():
+    return {"ok":True,"mode":"local","release":False}
+
+def catalog_entry(doc,data):
+    route=analyze_drawing(doc,data)
+    saved=drafts(doc["id"],doc,data)
+    ops={op["id"] for op in route["operations"]}
+    active=[v for k,v in saved.items() if k in ops and not v["stale"]]
+    stale=any(v["stale"] for v in saved.values())
+    checked=sum(1 for v in active if v.get("checked"))
+    progress="stale" if stale else "reviewed" if ops and checked==len(ops) else "working" if active else "fresh"
+    return {"id":doc["id"],"name":doc["name"],"title":route["title"],
+            "material":next((f["value"] for f in route["facts"] if f["label"]=="Материал"),None),
+            "variant":route["variant"]["variant"] if route["variant"] else None,
+            "operations":len(ops),"checked":checked,"progress":progress}
+
+@app.get("/api/project")
+def project():
+    data=bundle()
+    return {"files":data["files"],"drawings":[catalog_entry(x,data) for x in data["drawings"]],
+            "task":data["task"],"stock":{"file":data["stock"]["file"],"date":data["stock"]["date"],"rows":len(data["stock"]["rows"])},
+            "warnings":data["warnings"],"public_sources":CATALOG,"method":RULES["method"] if ".djvu" in data["curated"] else None}
+
+@app.get("/api/drawings/{doc_id}")
+def drawing(doc_id:str):
+    d,data=get_project(doc_id)
+    return {**analyze_drawing(d,data),"source_revision":doc_fingerprint(d,data),"reviews":drafts(doc_id,d,data)}
+
+@app.post("/api/drawings/upload")
+def upload(file:UploadFile=File(...)):
+    name=(file.filename or "Чертёж.pdf").replace("\\","/").rsplit("/",1)[-1][:180]
+    if not name.lower().endswith(".pdf"): raise HTTPException(415,"Загрузите PDF")
+    b=file.file.read(TECH_PDF+1)
+    if len(b)>TECH_PDF: raise HTTPException(413,"Загрузите PDF до 24 МБ")
+    if not b.startswith(b"%PDF-"): raise HTTPException(415,"Файл не является PDF")
+    fragments=[]
+    try: pages=read_pdf(b,fragments=fragments)
+    except Exception: raise HTTPException(422,"Не удалось прочитать PDF")
+    return {**analyze_drawing({"id":sha256(b).hexdigest()[:20],"name":name,"pages":pages,"fragments":fragments,"uploaded":True},bundle()),
+            "temporary":True,"reviews":{}}
+
+@app.api_route("/api/source/{doc_id}",methods=["GET","HEAD"])
+def original(doc_id:str):
+    path=next((p for p in resolve_files() if get_id(p)==doc_id and p.suffix.lower()==".pdf"),None)
+    if not path: raise HTTPException(404,"PDF не найден")
+    return FileResponse(path,media_type="application/pdf",filename=path.name,content_disposition_type="inline")
+
+@app.get("/api/stock")
+def stock(q:str):
+    if not 3<=len(q.strip())<=120: raise HTTPException(422,"Введите от 3 до 120 символов")
+    data=bundle()
+    return {"date":data["stock"]["date"],"matches":stock_candidates(data,re.escape(q.strip()),50)}
+
+@app.get("/api/reference/turning/example")
+def reference_example():
+    return example()
+
+@app.post("/api/reference/turning")
+def reference_estimate(v:PublicInput):
+    return public_estimate(v)
+
+@app.post("/api/calc/turn")
+def calc_turn(v:TurningInput):
+    try: return turning(v)
+    except (ValueError,OverflowError,ZeroDivisionError): raise HTTPException(422,"Проверьте порядок величин исходных данных")
+
+@app.get("/api/calc/demo")
+def demo():
+    return turning(TurningInput(**DEMO))
+
+@app.post("/api/calc/norm")
+def calc_norm(v:NormInput):
+    return norm(v)
+
+@app.post("/api/calc/allowance")
+def calc_allowance(v:AllowanceInput):
+    return allowance(v)
+
+@app.post("/api/drawings/{doc_id}/review")
+def save_review(doc_id:str,user:DraftInput):
+    d,data=get_project(doc_id)
+    route=analyze_drawing(d,data)
+    fingerprint=doc_fingerprint(d,data)
+    if user.source_revision is not None and user.source_revision!=fingerprint:
+        raise HTTPException(409,"Набор исходников изменился. Обновите страницу, прежде чем сохранять.")
+    if sum(x is not None for x in (user.calculation,user.norm,user.public))>1:
+        raise HTTPException(422,"Укажите один метод расчёта на операцию.")
+    if user.public:
+        if user.operation!="turn" or not user.public.applicability_note.strip():
+            raise HTTPException(422,"Справочный расчёт применим только к токарной операции при указанном основании.")
+        check=public_estimate(user.public)
+        if check["t_setup_min"] is None and check["t_handling_min"] is None:
+            raise HTTPException(422,"Нет применимых ячеек справочника для сохранения.")
+    op=next((x for x in route["operations"] if x["id"]==user.operation),None)
+    if op is None: raise HTTPException(422,"Операция не найдена")
+    machine=next((x for x in op["equipment"] if x["key"]==user.machine_key),None)
+    tool=next((x for x in op["tools"] if x["key"]==user.tool_key),None)
+    if (user.machine_key and not machine) or (user.tool_key and not tool):
+        raise HTTPException(409,"Номенклатура или каталог изменились; обновите страницу и сверьте выбор.")
+    if user.calculation:
+        if user.operation!="turn" or user.calculation.demo: raise HTTPException(422,"Учебный расчёт нельзя сохранить как производственный черновик")
+        calc_turn(user.calculation)
+    if (user.calculation and not user.calculation.input_source.strip()) or (user.norm and not user.norm.input_source.strip()):
+        raise HTTPException(422,"Перед сохранением расчёта укажите источник исходных данных")
+    DB.parent.mkdir(exist_ok=True)
+    t=datetime.now(timezone.utc).isoformat()
+    value={**user.model_dump(),"selected_machine":machine,"selected_tool":tool}
+    with sqlite3.connect(DB) as con:
+        con.execute("CREATE TABLE IF NOT EXISTS draft (document TEXT, signature TEXT, operation TEXT, content TEXT, updated TEXT, PRIMARY KEY(document, signature, operation))")
+        con.execute("INSERT OR REPLACE INTO draft VALUES (?,?,?,?,?)",
+                    (doc_id,fingerprint,user.operation,json.dumps(value,ensure_ascii=False),t))
+    return {**value,"updated":t,"stale":False}
+
+@app.get("/api/drawings/{doc_id}/export.xlsx")
+def xlsx_export(doc_id:str):
+    d,data=get_project(doc_id)
+    reviews=drafts(doc_id,d,data)
+    current={k:v for k,v in reviews.items() if not v["stale"]}
+    calcs={k:turning(TurningInput(**v["calculation"])) for k,v in current.items() if v.get("calculation")}
+    calcs.update({k:norm(NormInput(**v["norm"])) for k,v in current.items() if v.get("norm")})
+    calcs.update({k:public_estimate(PublicInput(**v["public"])) for k,v in current.items() if v.get("public")})
+    body=route_workbook(analyze_drawing(d,data),reviews,calcs,data["task"])
+    return Response(body,media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition":"attachment; filename=TechnoAI-route-draft.xlsx"})

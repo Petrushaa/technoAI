@@ -183,6 +183,22 @@ try{
     await viewport(1440,900);
     await clickText(".side-nav button","Разработка");
     await eventually(()=>runJS("document.querySelector('.engineering select[required]')?.options.length===3"));
+    await clickText(".synthetic-review summary","Учебная проверка техмаршрута · GigaCowork");
+    await clickText(".synthetic-review button","Выдать пакет JSON");
+    await eventually(()=>runJS("document.querySelectorAll('.synthetic-review textarea').length===3"));
+    const packet=await runJS("JSON.parse(document.querySelectorAll('.synthetic-review textarea')[1].value)");
+    const demoReply={version:1,package_id:packet.package_id,fingerprint:packet.fingerprint,synthetic:true,operation:"015",
+      remarks:[{field:"actual_rpm",type:"missing",text:"Учебное замечание об оборотах."},
+              {field:"setup_min",type:"missing_source",text:"Учебное замечание о Тпз."}]};
+    await typeValue(".synthetic-review textarea:not([readonly])",JSON.stringify(demoReply));
+    await clickText(".synthetic-review button","Импортировать замечания");
+    await eventually(()=>visible("Учебное замечание о Тпз."));
+    if(!(await visible("Тшт — —")))throw new Error("Import modified demo time");
+    await typeValue(".synthetic-review input[type=number]","400");
+    await typeValue(".synthetic-review input:not([type=number])","Учебный замер");
+    await clickText(".synthetic-review button","Подтвердить и пересчитать");
+    await eventually(async()=>await visible("Тшт — 3,08 мин")&&await visible("Тпз — не подтверждено"));
+    console.log("SYNTHETIC_REVIEW_OK: manual exchange fixture, explicit confirmation, no setup time");
     await runJS(`(()=>{const s=document.querySelector(".engineering form select");s.value=[...s.options].find(o=>o.text==="Вал 1").value;s.dispatchEvent(new Event("change",{bubbles:true}));return true})()`);
     await clickText(".engineering button","Разработать техпроцесс");
     await eventually(()=>visible("проект v1"));
@@ -221,8 +237,8 @@ try{
     const exported=await fetch(appUrl+"backend/project/work/"+saved[0].id+"/export.xlsx?version=3");
     if(!exported.ok||Buffer.from(await exported.arrayBuffer()).subarray(0,2).toString()!=="PK")throw new Error("Engineering XLSX failed");
     await clickText(".engineering button","Скачать проект XLSX");
-    await eventually(()=>runJS("[...document.querySelectorAll('.engineering button')].some(b=>b.textContent.trim()==='Экспертный режим'&&!b.disabled)"));
-    await clickText(".engineering button","Экспертный режим");
+    await eventually(()=>runJS("[...document.querySelectorAll('.engineering button')].some(b=>b.textContent.trim()==='Настроить операции вручную'&&!b.disabled)"));
+    await clickText(".engineering button","Настроить операции вручную");
     await eventually(()=>visible("Чертёж и факты"));
     console.log("ENGINEERING_OK: Valve 1, results, PDF, issues, comparison, cancel/apply, profile switch and XLSX");
   }

@@ -1,6 +1,7 @@
 "use client";
 import {useEffect, useRef, useState} from "react";
 import {PdfView} from "./workspace-parts";
+import SyntheticReview from "./synthetic-review";
 
 const ROOT = "/project";
 const CRITERIA = {balanced:"Сбалансированный", resources:"Подтверждённые ресурсы", constraints:"Ограничения",
@@ -165,7 +166,7 @@ export default function Engineering({drawings, initialDrawing, initialFile, acti
           {historical&&<span className="notice">Историческая версия</span>}
           <span className="subtle">{current.genai.status==="completed"?"GenAI · "+current.genai.provider:
             current.genai.status==="fallback"?"Программные правила · "+(GENAI[current.genai.fallback_reason]||"ответ модели не применён"):"Программные правила"}</span>
-          {!current.drawing.temporary&&<button className="btn" disabled={!!busy} onClick={()=>guard.current?.()&&onExpert(current.drawing.id)}>Экспертный режим</button>}
+          {!current.drawing.temporary&&<button className="btn" disabled={!!busy} onClick={()=>guard.current?.()&&onExpert(current.drawing.id)}>Настроить операции вручную</button>}
         </div>
         {exportOpen&&<div className="packet">
           <p>Проект v{rec.version}. Сверенных операций {current.operations.filter(o=>o.review_applies).length} из {current.operations.length}.
@@ -242,6 +243,7 @@ export default function Engineering({drawings, initialDrawing, initialFile, acti
              onSimulate={simulate} onEdit={setDirty}/>}
       </section>}
     </>}
+    <SyntheticReview post={post}/>
     <ProfileManager profiles={profiles} request={request} post={post} refresh={refresh} busy={!!busy}/>
   </div>;
 }

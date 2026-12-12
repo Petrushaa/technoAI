@@ -1,7 +1,7 @@
 "use client";
 import {useEffect,useRef,useState} from "react";
 import ReferenceCalc from "./reference-calc";
-import {Icon,Badge,PartCatalog,PdfView,SourceDrawer} from "./workspace-parts";
+import {Icon,Badge,PartCatalog,PdfView,SourceDrawer,ExportPreview} from "./workspace-parts";
 
 const API="/backend";
 const nf=new Intl.NumberFormat("ru",{maximumFractionDigits:4});
@@ -40,6 +40,8 @@ export default function Home() {
   const [err,setErr]=useState(""), [status,setStatus]=useState("");
   const [catalogQuery,setCatalogQuery]=useState(""),[catalogPhase,setCatalogPhase]=useState("all");
   const [cardTab,setCardTab]=useState("route"),[sourceOpen,setSourceOpen]=useState(false),[pendingCalc,setPendingCalc]=useState(false);
+  const [operationStage,setOperationStage]=useState("setup");
+  const [viewedDrawings,setViewedDrawings]=useState({}),[exportOpen,setExportOpen]=useState(false),[saving,setSaving]=useState(false);
   const [opId,setOpId]=useState(""), [preview,setPreview]=useState(null), [tab,setTab]=useState("catalog");
   const [form,setForm]=useState({passes:1}), [turn,setTurn]=useState(null);
   const [normForm,setNormForm]=useState({}), [normResult,setNormResult]=useState(null);
@@ -49,7 +51,12 @@ export default function Home() {
   const [machineKey,setMachineKey]=useState(""), [toolKey,setToolKey]=useState(""), [transitions,setTransitions]=useState("");
   const requestId=useRef(0), operationEpoch=useRef(0), uploadedURL=useRef(null);
   const renderEpoch=operationEpoch.current;
-  const ops=route?.operations||[], op=ops.find(x=>x.id===opId);
+  const ops=route?.operations||[], opIndex=ops.findIndex(x=>x.id===opId), op=ops[opIndex];
+  const reviews=route?.reviews||{};
+  const isReviewed=id=>reviews[id]?.checked&&!reviews[id].stale;
+  const reviewedCount=ops.filter(o=>isReviewed(o.id)).length;
+  const nextUnchecked=[...ops.slice(opIndex+1),...ops.slice(0,Math.max(opIndex,0))].find(o=>!isReviewed(o.id));
+  const stages=[["setup","Подбор"],["time","Расчёт времени"],...(!route?.temporary?[["review","Проверка"]]:[])];
   const start=function(){
     setLoading(true); setErr("");
     req("/project").then(p=>{
@@ -76,7 +83,7 @@ export default function Home() {
     window.addEventListener("beforeunload",warn);
     return ()=>window.removeEventListener("beforeunload",warn);
   },[unsaved]);
-  function canLeave(){return !unsaved||window.confirm("В операции есть несохранённые изменения. Выйти без сохранения?");}
+  function canLeave(){return !saving&&(!unsaved||window.confirm("В операции есть несохранённые изменения. Выйти без сохранения?"));}
   function navigate(key){
     if(key===tab||!canLeave())return;
     if(loading&&project){requestId.current++;setLoading(false);}
@@ -85,19 +92,29 @@ export default function Home() {
   }
   function selectOperation(id){
     if(id===opId||!canLeave())return;
-    operationEpoch.current++;setOpId(id);
+    operationEpoch.current++;setOperationStage("setup");setErr("");setOpId(id);
     if(window.matchMedia("(max-width: 760px)").matches)requestAnimationFrame(()=>{
       const detail=document.getElementById("operation-detail");
       detail?.focus({preventScroll:true});detail?.scrollIntoView({block:"start"});
     });
+  }
+  function goStage(id){
+    setOperationStage(id);
+    requestAnimationFrame(()=>document.querySelector('[aria-controls="op-'+id+'"]')?.focus());
   }
   function openSource(s) {
     const src=route?.temporary&&s.file_id===route.id?uploadedURL.current:API+"/source/"+s.file_id;
     setPreview({title:s.file,url:src+"#page="+(s.page||1),excerpt:s.excerpt});setSourceOpen(true);
   }
   function display(d,url){
-    operationEpoch.current++;setRoute(d);setOpId(d.operations[0]?.id||"");setTab("route");setCardTab("route");setSourceOpen(false);
+    operationEpoch.current++;setOperationStage("setup");setRoute(d);setOpId(d.operations[0]?.id||"");setTab("route");
+    setCardTab(d.temporary||viewedDrawings[d.id]===d.source_revision?"route":"drawing");setSourceOpen(false);setExportOpen(false);
     setPreview({title:d.file,url:url+"#page=1",excerpt:null});
+  }
+  function showDraftRoute(){
+    if(!route.temporary)setViewedDrawings(x=>({...x,[route.id]:route.source_revision}));
+    setCardTab("route");
+    requestAnimationFrame(()=>document.querySelector('[data-card-tab="route"]')?.focus());
   }
   async function choose(id) {
     const mine=++requestId.current;
@@ -123,7 +140,9 @@ export default function Home() {
     setErr("");setStatus("");
     try{await run()}catch(e){setErr(e.message)}
   }
+  const missingTurn=turnFields.slice(0,4).filter(([id])=>!(Number(form[id])>0)).map(([,label])=>label);
   const calculate=()=>action(async ()=>{
+    if(missingTurn.length)return;
     const epoch=operationEpoch.current;
     const params={...fieldObject(form,turnFields),input_source:form.input_source||""};
     const computed=await post("/calc/turn",params);
@@ -140,6 +159,7 @@ export default function Home() {
   const saveReview=()=>action(async ()=>{
     if(dirty)throw new Error("Параметры изменились. Сначала пересчитайте время, чтобы не сохранить старый результат.");
     if(loading)throw new Error("Дождитесь загрузки выбранного чертежа.");
+    if(saving)return;
     const id=route.id, operation=opId, epoch=operationEpoch.current;
     const old=route.reviews?.[operation];
     const current=old?.stale?{}:old||{};
@@ -150,16 +170,19 @@ export default function Home() {
     else if(current.public)payload.public=current.public;
     else if(current.norm)payload.norm=current.norm;
     else if(current.calculation)payload.calculation=current.calculation;
-    const saved=await post("/drawings/"+id+"/review",payload);
+    setSaving(true);
+    let saved;
+    try{saved=await post("/drawings/"+id+"/review",payload);}
+    finally{setSaving(false);}
     const updated={...route.reviews,[operation]:saved};
     const valid=ops.map(o=>updated[o.id]).filter(v=>v&&!v.stale);
     const total=valid.filter(v=>v.checked).length;
-    const phase=Object.values(updated).some(v=>v.stale)?"stale":ops.length&&total===ops.length?"reviewed":valid.length?"working":"fresh";
+    const phase=ops.some(o=>updated[o.id]?.stale)?"stale":ops.length&&total===ops.length?"reviewed":valid.length?"working":"fresh";
     setProject(p=>p?{...p,drawings:p.drawings.map(d=>d.id===id?{...d,checked:total,progress:phase}:d)}:p);
     setRoute(d=>d?.id===id?{...d,reviews:{...d.reviews,[operation]:saved}}:d);
     if(epoch!==operationEpoch.current)return;
     setPendingCalc(false);
-    setStatus((payload.calculation||payload.norm||payload.public)?"Проверка операции и расчёт сохранены.":"Проверка операции сохранена. Учебные числа не добавлены в маршрут.");
+    setStatus((payload.calculation||payload.norm||payload.public)?"Проверка операции и расчёт сохранены.":turn?.inputs.demo?"Проверка сохранена. Учебный расчёт не добавлен в маршрут.":"Проверка операции сохранена.");
   });
   function search(e){e.preventDefault();action(async ()=>setStock(await req("/stock?q="+encodeURIComponent(stockQuery.trim()))));}
   const nav=[["catalog","Детали"],["inputs","ТЗ и источники"],["stock","Склад"],["allow","Припуск"],["norms","Справочные нормы"]];
@@ -169,6 +192,7 @@ export default function Home() {
     inputs:"Техническое задание и комплект материалов проекта.",stock:"Поиск по снимку склада инструмента.",
     allow:"Сравнение предельных размеров до и после перехода.",norms:"Справочная оценка с указанием карт и условий применения."};
   const item=project?.drawings?.find(d=>d.id===route?.id);
+  const showNext=Boolean(status&&!unsaved&&currentReview.checked&&!route?.temporary);
   const ownPdf=route?{title:route.file,url:(route.temporary?uploadedURL.current:API+"/source/"+route.id)+"#page=1",excerpt:null}:null;
 
   return <>
@@ -200,10 +224,10 @@ export default function Home() {
               {tab==="route"?<p>{route?.file} {route?.variant&&<span className="metadata"> · Исполнение {route.variant.variant}, рис. {route.variant.figure}</span>}</p>:<p>{subtitle[tab]}</p>}
             </div>
             {tab==="catalog"&&<label className="upload btn primary"><Icon name="upload" /> Открыть PDF<input type="file" accept=".pdf,application/pdf" aria-label="Открыть другой PDF" onChange={upload}/></label>}
-            {tab==="route"&&route&&!route.temporary&&!loading&&<a data-testid="export" className="btn primary export" href={API+"/drawings/"+route.id+"/export.xlsx"}><Icon name="download"/>Скачать XLSX</a>}
+            {tab==="route"&&route&&!route.temporary&&!loading&&<button type="button" className="btn export" onClick={()=>setExportOpen(true)}><Icon name="download"/>Выгрузка XLSX</button>}
           </header>
-          {err&&<div role="alert" className="message error">{err} {!project&&<button className="btn" onClick={start}>Повторить</button>}</div>}
-          {status&&<div role="status" className="message success">{status}</div>}
+          {err&&!(tab==="route"&&op&&cardTab==="route")&&<div role="alert" className="message error">{err} {!project&&<button className="btn" onClick={start}>Повторить</button>}</div>}
+          {status&&tab!=="route"&&<div role="status" className="message success">{status}</div>}
           {tab==="catalog"&&<PartCatalog drawings={project?.drawings} query={catalogQuery} setQuery={setCatalogQuery} phase={catalogPhase} setPhase={setCatalogPhase} open={choose} loading={loading} error={err}/>}
           {loading&&project&&<p role="status" className="message">Открываю чертёж…</p>}
       {tab==="inputs"&&<section className="panel wide"><h2>Что требует техническое задание</h2>
@@ -234,22 +258,34 @@ export default function Home() {
           <button type="button" className="btn back" onClick={()=>navigate("catalog")}><Icon name="back"/>К деталям</button>
           <Badge phase={item?.progress}/>
           <span className="notice">Черновик · не для производства</span>
+          {ops.length>0&&<span className="route-progress"><strong>{reviewedCount} из {ops.length}</strong> сверено</span>}
         </div>
         {route.temporary&&<p className="message">PDF открыт временно. Для сохранения замечаний добавьте чертёж в папку комплекта и обновите страницу.</p>}
         <nav className="part-tabs" aria-label="Вкладки детали">
-          <button type="button" aria-pressed={cardTab==="route"} onClick={()=>setCardTab("route")}>Маршрут</button>
+          <button type="button" data-card-tab="route" aria-pressed={cardTab==="route"} onClick={showDraftRoute}>Маршрут</button>
           <button type="button" aria-pressed={cardTab==="drawing"} onClick={()=>setCardTab("drawing")}>Чертёж и факты</button>
         </nav>
-        {cardTab==="drawing"&&<div className="drawing-layout">
+        {cardTab==="drawing"&&<>
+          <div className="next-action drawing-action">
+            <div><h2>{route.variant?"Сверьте исполнение "+route.variant.variant:"Сверьте данные чертежа"}</h2>
+            <p>{route.variant?"Сопоставьте рис. "+route.variant.figure+" с данными в карточке. Кнопка откроет список операций, но не отметит чертёж как проверенный.":"Сверьте материал и требования. Кнопка откроет предварительный список операций."}</p></div>
+            <button type="button" className="btn primary" onClick={showDraftRoute}>Открыть черновой маршрут <Icon name="arrow"/></button>
+          </div>
+          <div className="drawing-layout">
           <section className="panel preview"><h2>Чертёж</h2><PdfView data={ownPdf} large/></section>
           <section className="panel"><h2>Что извлечено</h2>
             <div className="facts">{route.facts.map(f=><div key={f.label}><span>{f.label}</span><strong>{f.value}</strong><Source data={f.source} onOpen={openSource}/>{f.review&&<small>{f.review}</small>}</div>)}</div>
             {route.blank&&<div className="packet"><h3>{route.blank.title}</h3><p>{route.blank.source?.excerpt||"Подтверждённое ограничение по заготовке не найдено."}</p><Source data={route.blank.source} onOpen={openSource}/></div>}
             {route.issues.map(i=><p key={i} className="subtle">• {i}</p>)}
           </section>
-        </div>}
+        </div></>}
         <div className="route-grid" hidden={cardTab!=="route"}>
           <section className="panel operations-panel"><div className="operations-head"><h2>Операции</h2><span className="count-chip">{ops.length}</span></div>
+            {!!ops.length&&<label className="mobile-operation">Выбрать операцию
+              <select value={opId} onChange={e=>selectOperation(e.target.value)}>
+                {ops.map(o=><option key={o.id} value={o.id}>{o.number} · {o.title}</option>)}
+              </select>
+            </label>}
             <div className="operations">{ops.map(o=><button type="button" aria-pressed={opId===o.id} className={opId===o.id?"picked":""} key={o.id} data-operation={o.id} onClick={()=>selectOperation(o.id)}>
               <span>{o.number}</span><b>{o.title}</b><small>{route.reviews?.[o.id]?.stale?"Сверить заново":route.reviews?.[o.id]?.checked?"Сверено инженером":o.status}</small>
             </button>)}</div>
@@ -258,20 +294,43 @@ export default function Home() {
           {op&&<section className="panel operation-detail" id="operation-detail" tabIndex={-1}>
             <div className="operation-head"><div><span className="eyebrow">ОПЕРАЦИЯ {op.number}</span><h2>{op.title}</h2></div>
               {unsaved&&<span className="notice unsaved">Не сохранено</span>}</div>
-            <div className="operation-actions"><button type="button" className="btn" onClick={()=>{setPreview(ownPdf);setSourceOpen(true)}}><Icon name="inputs"/>Показать чертёж</button>
-              {!route.temporary&&<a className="btn" href="#review">К проверке</a>}</div>
-            <p className="subtle">{op.needs}</p>
+            <div className="operation-actions">
+              <button type="button" className="btn" onClick={()=>{setPreview(ownPdf);setSourceOpen(true)}}><Icon name="inputs"/>Показать чертёж</button>
+              <div className="operation-pagination" role="group" aria-label="Перейти к другой операции">
+                <button type="button" className="icon-btn" aria-label="Предыдущая операция" disabled={opIndex===0} onClick={()=>selectOperation(ops[opIndex-1].id)}><Icon name="back"/></button>
+                <span>{opIndex+1} / {ops.length}</span>
+                <button type="button" className="icon-btn" aria-label="Следующая операция" disabled={opIndex===ops.length-1} onClick={()=>selectOperation(ops[opIndex+1].id)}><Icon name="arrow"/></button>
+              </div>
+            </div>
+            <nav className="operation-stages" aria-label="Разделы операции">
+              {stages.map(([id,label],i)=><button type="button" key={id} aria-controls={"op-"+id} aria-pressed={operationStage===id} onClick={()=>setOperationStage(id)}>
+                <span aria-hidden="true">{i+1}</span>{label}
+              </button>)}
+            </nav>
+            {err&&<div role="alert" className="message error">{err}</div>}
+            {status&&<div role="status" className="message success">{status}</div>}
             {route.reviews?.[opId]?.stale&&<div className="message">Изменились источники или методика. Прежняя отметка и расчёт не используются в выгрузке.
               {route.reviews[opId].note&&<p>Прежняя заметка: {route.reviews[opId].note}</p>}</div>}
+            <div className="operation-stage" id="op-setup" hidden={operationStage!=="setup"}>
+            <p className="subtle">{op.needs}</p>
             <Source data={op.source} onOpen={openSource}/>
             <details className="candidates"><summary>Оборудование: кандидаты <span>{op.equipment.length}</span></summary>
             {op.equipment.length?<ul>{op.equipment.map((s,i)=><li key={i}>{s.excerpt}<br/><Source data={s} onOpen={openSource}/></li>)}</ul>:<p>Недостаточно данных для подбора.</p>}
             </details><details className="candidates"><summary>Инструмент: совпадения по типу <span>{op.tools.length}</span></summary>
             {op.tools.length?<ul>{op.tools.map(t=><li key={t.sheet+t.row}>{t.name} · осталось {num(t.quantity)}<br/><Source data={t.source} onOpen={openSource}/></li>)}</ul>:<p>Совпадений для предварительного подбора нет.</p>}
-            </details>{opId==="turn"&&<div className="packet"><h3>Режим и время продольного точения</h3><p className="subtle">Заполняйте подтверждёнными входами; скорости и нормы не берутся из воздуха.</p>
+            </details>
+            <div className="next-action">
+              <div><h3 id="next-stage-time">Следующий этап: расчёт времени</h3><p>{opId==="turn"?"Откроется форма для оборотов и времени точения. К подбору можно вернуться.":"Откроется форма для подтверждённых норм. Если норм пока нет, можно перейти к проверке и сохранить заметку."}</p></div>
+              <button type="button" className="btn primary stage-next" aria-describedby="next-stage-time" onClick={()=>goStage("time")}>Далее <Icon name="arrow"/></button>
+            </div>
+            </div>
+            <div className="operation-stage" id="op-time" hidden={operationStage!=="time"}>
+            {opId==="turn"&&<div className="packet"><h3>Режим и время продольного точения</h3><p className="subtle">Заполняйте подтверждёнными входами; скорости и нормы не берутся из воздуха.</p>
               <Inputs fields={turnFields} form={form} setForm={v=>{setTurn(null);setDirty(true);setForm(v)}}/>
               <label>Источник исходных данных<input value={form.input_source||""} onChange={e=>{setTurn(null);setDirty(true);setForm(v=>({...v,input_source:e.target.value}))}}/></label>
-              <div className="actions"><button className="btn primary" onClick={calculate}>Рассчитать</button><button className="btn" onClick={()=>action(async()=>{const epoch=operationEpoch.current;const demo=await req("/calc/demo");if(epoch===operationEpoch.current)setTurn(demo);})}>Учебный пример</button></div>
+              {missingTurn.length>0&&<p id="turn-missing" className="field-note"><strong>Для начала расчёта заполните:</strong> {missingTurn.join(", ")}.</p>}
+              {!missingTurn.length&&!(Number(form.actual_rpm)>0)&&<p className="subtle">Без выбранных оборотов появится только оценка оборотов; время резания останется пустым.</p>}
+              <div className="actions"><button className={"btn"+(turn?"":" primary")} onClick={calculate} disabled={missingTurn.length>0} aria-describedby={missingTurn.length?"turn-missing":undefined}>{Number(form.actual_rpm)>0?"Рассчитать время точения":"Рассчитать обороты"}</button><button className="btn" onClick={()=>action(async()=>{const epoch=operationEpoch.current;const demo=await req("/calc/demo");if(epoch===operationEpoch.current)setTurn(demo);})}>Учебный пример</button></div>
               {turn&&<div className="message"><b>{turn.label}</b><dl className="times">
                 {[["Расчётные обороты, об/мин","rpm_theoretical"],["Т₀, мин","t0_min"],["Тшт, мин","t_unit_min"],["Тпз, мин / партия","t_setup_min"],["Тшт-к, мин","t_unit_calc_min"]].map(([l,k])=><div key={k}><dt>{l}</dt><dd>{num(turn[k])}</dd></div>)}</dl>
                 <small>{turn.method}</small>{turn.notes.map(n=><p key={n} className="subtle">{n}</p>)}</div>}
@@ -289,14 +348,28 @@ export default function Home() {
               request={req} post={post}
               onChange={()=>{setPublicDraft(null);setDirty(true);}}
               onResult={result=>{if(renderEpoch!==operationEpoch.current)return;setPublicDraft(result);setTurn(null);setNormResult(null);setDirty(false);setPendingCalc(true);}}/>}
-            {!route.temporary&&<div className="review" id="review">
+            {!route.temporary&&<div className="next-action"><div><h3 id="next-stage-review">Следующий этап: проверка</h3><p>Параметры останутся в форме. На следующем этапе можно проверить выбор и сохранить замечания.</p></div>
+              <button type="button" className="btn primary stage-next" aria-describedby="next-stage-review" onClick={()=>goStage("review")}>Далее <Icon name="arrow"/></button>
+            </div>}
+            </div>
+            {!route.temporary&&<div className="operation-stage" id="op-review" hidden={operationStage!=="review"}>
+              <div className="review" id="review">
+              <h3>Решение технолога</h3>
+              <p className="subtle">Подтвердите выбранные ресурсы и зафиксируйте переходы. Отметка проверки не выпускает маршрут в производство.</p>
               <div className="fields"><label>Подтверждённый выбор станка<select value={machineKey} onChange={e=>setMachineKey(e.target.value)}>
                 <option value="">Не выбран</option>{op.equipment.map(s=><option key={s.key} value={s.key}>{s.excerpt}</option>)}</select></label>
               <label>Подтверждённый выбор инструмента<select value={toolKey} onChange={e=>setToolKey(e.target.value)}>
                 <option value="">Не выбран</option>{op.tools.map(t=><option key={t.key} value={t.key}>{t.name}</option>)}</select></label></div>
               <label>Установы и переходы<textarea value={transitions} onChange={e=>setTransitions(e.target.value)} maxLength={3000} placeholder="По одному переходу на строку"/></label>
               <label>Заметка технолога<textarea value={note} onChange={e=>setNote(e.target.value)} maxLength={2000}/></label>
-              <label className="check"><input type="checkbox" checked={checked} onChange={e=>setChecked(e.target.checked)}/> Сверено инженером (черновик, не выпуск)</label><button className="btn" onClick={saveReview}>Сохранить проверку</button></div>}
+              <label className="check"><input type="checkbox" checked={checked} onChange={e=>setChecked(e.target.checked)}/> Сверено инженером (черновик, не выпуск)</label>
+              <div className="next-action">
+                <p>{showNext?(nextUnchecked?"Проверка сохранена. Откроется следующая несверенная операция.":"Все операции отмечены как сверенные. Перед скачиванием можно посмотреть состав выгрузки."):"Сохраняет выбор, замечания и рабочий расчёт только для этой операции."}</p>
+                <div className="review-actions">
+                  <button className={"btn"+(showNext?"":" primary")} type="button" disabled={saving} onClick={saveReview}>{saving?"Сохраняю…":"Сохранить проверку"}</button>
+                  {showNext&&<button type="button" className="btn primary" onClick={()=>nextUnchecked?selectOperation(nextUnchecked.id):setExportOpen(true)}>{nextUnchecked?"Открыть операцию "+nextUnchecked.number:"Посмотреть состав выгрузки"} <Icon name="arrow"/></button>}
+                </div>
+              </div></div></div>}
           </section>}
         </div>
       </>}
@@ -305,5 +378,6 @@ export default function Home() {
       </main>
     </div>
     {sourceOpen&&preview&&<SourceDrawer data={preview} onClose={()=>setSourceOpen(false)}/>}
+    {exportOpen&&route&&!route.temporary&&<ExportPreview route={route} unsaved={unsaved} href={API+"/drawings/"+route.id+"/export.xlsx"} onClose={()=>setExportOpen(false)}/>}
   </>;
 }

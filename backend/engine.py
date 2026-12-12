@@ -15,7 +15,7 @@ def find(pages, pattern):
         if m: return i,m
     return None
 
-def analyze_drawing(d, data):
+def drawing_facts(d, data):
     pages=d["pages"]
     def ev(pattern, label, value=None, caution=None):
         hit=find(pages,pattern)
@@ -91,6 +91,15 @@ def analyze_drawing(d, data):
             s["value"]=re.search(r"7293-85(\d{1,3},\d{1,3})",s["value"])[1]+" кг"
             s["review"]="Не использовать вместо массы необработанной отливки."
             facts.append(s)
+    return {"facts":facts,"issues":notes,"variant":purpose,"options":options,"type":drawing_type,
+            "elements":[x for x in (spline,thread,pocket,outer) if x and x in facts],
+            "requirements":[x for x in (casting,heat) if x],
+            "material":material,"name":name,"casting":casting,"heat":heat,"thread":thread,
+            "spline":spline,"pocket":pocket}
+
+def propose_blank(features, data):
+    drawing_type=features["type"]
+    casting,material=features["casting"],features["material"]
     blank=None
     if drawing_type:
         typed="Отливка по чертежу" if casting else "Стальной прокат или поковка: сравнить варианты"
@@ -99,6 +108,13 @@ def analyze_drawing(d, data):
                "source":reference(data["curated"][".doc"],section="Литейный участок №9" if casting else "Термозаготовительный участок №1",
                                   excerpt=RULES["plant_notes"][key]) if ".doc" in data["curated"] else None,
                "drawing_evidence":(casting or material)["source"] if (casting or material) else None}
+    return blank
+
+def preliminary_route(features):
+    drawing_type=features["type"]
+    casting,material=features["casting"],features["material"]
+    heat,thread,spline,pocket=(features[k] for k in ("heat","thread","spline","pocket"))
+    purpose,options=features["variant"],features["options"]
     order=[]
     if drawing_type=="casting": order=["blank","mill","bore","thread" if thread else None,"control"]
     if drawing_type=="shaft":
@@ -107,17 +123,32 @@ def analyze_drawing(d, data):
     stages=[]
     for stage in dict.fromkeys(k for k in order if k):
         rule=STAGES[stage]
-        machine_keyword=rule["machine"]
-        if stage=="blank":
-            machine_keyword="литейн|формов|смеситель|плавильн" if casting else "отрезн|ленточнопильн|ковочн"
-        candidates=machine_candidates(data,machine_keyword)
-        rows=stock_candidates(data,rule["tool"],n=5,cut=(stage!="control"))
         evidence={"heat":heat,"thread":thread,"spline":spline}.get(stage)
         if stage=="blank": evidence=casting or material
         stages.append({"id":stage,"number":f"{(len(stages)+1)*5:03d}","title":rule["title"],
           "source":evidence["source"] if evidence else None,
-          "status":"черновик" if candidates else "недостаточно данных",
-          "equipment":candidates,"tools":rows,"needs":rule["needs"],"unit_min":None,"setup_min":None})
+          "status":"недостаточно данных",
+          "equipment":[],"tools":[],"needs":rule["needs"],"unit_min":None,"setup_min":None})
+    return stages
+
+def equipment_for(stage, features, data):
+    pattern=STAGES[stage]["machine"]
+    if stage=="blank":
+        pattern="литейн|формов|смеситель|плавильн" if features["casting"] else "отрезн|ленточнопильн|ковочн"
+    return machine_candidates(data,pattern)
+
+def tools_for(stage, data):
+    return stock_candidates(data,STAGES[stage]["tool"],n=5,cut=(stage!="control"))
+
+def analyze_drawing(d, data):
+    features=drawing_facts(d,data)
+    name,facts,notes,purpose=(features[k] for k in ("name","facts","issues","variant"))
+    blank=propose_blank(features,data)
+    stages=preliminary_route(features)
+    for op in stages:
+        op["equipment"]=equipment_for(op["id"],features,data)
+        op["tools"]=tools_for(op["id"],data)
+        if op["equipment"]: op["status"]="черновик"
     notes.append("Маршрут предварительный. Для выпуска нужны полная разметка чертежа, паспортные ограничения, оснастка и подтверждённые заводские нормативы.")
     return {"id":d["id"],"file":d["name"],"title":name["value"] if name else d["name"],
             "facts":facts,"issues":notes,"blank":blank,"operations":stages,"variant":purpose,

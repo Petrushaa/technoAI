@@ -77,6 +77,27 @@ export function PdfView({data,large=false}) {
   </div>;
 }
 
+export function ExportPreview({route,unsaved,href,onClose}) {
+  const ref=useRef(null);
+  useEffect(()=>{
+    const dialog=ref.current, trigger=document.activeElement;
+    dialog?.showModal();
+    return ()=>{if(dialog?.open)dialog.close();trigger?.focus?.();};
+  },[]);
+  const pending=route.operations.filter(o=>!route.reviews?.[o.id]?.checked||route.reviews[o.id].stale);
+  return <dialog ref={ref} className="export-preview" aria-labelledby="export-heading"
+    onCancel={e=>{e.preventDefault();onClose();}}>
+    <div className="drawer-title"><h2 id="export-heading">Что попадёт в XLSX</h2>
+      <button type="button" className="icon-btn" aria-label="Закрыть выгрузку" onClick={onClose}><Icon name="close"/></button>
+    </div>
+    <p><strong>{route.title}: {route.operations.length-pending.length} из {route.operations.length} операций сверено.</strong></p>
+    <p>В файле будут маршрут, данные чертежа и сохранённые результаты. Это черновик, не документ для запуска в производство.</p>
+    {unsaved&&<p className="message">Несохранённые изменения текущей операции в файл не попадут.</p>}
+    {!!pending.length&&<details><summary>Осталось сверить: {pending.length}</summary><ul>{pending.map(o=><li key={o.id}>{o.number} · {o.title}{route.reviews?.[o.id]?.stale?" (сверить заново)":""}</li>)}</ul></details>}
+    <a data-testid="export" className="btn primary" href={href}><Icon name="download"/>Скачать черновик XLSX</a>
+  </dialog>;
+}
+
 export function SourceDrawer({data,onClose}) {
   const el=useRef(null);
   useEffect(()=>{

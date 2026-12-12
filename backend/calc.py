@@ -31,10 +31,13 @@ class TurningInput(BaseModel):
             raise ValueError("Выбранные обороты выше максимума станка.")
         return self
 
-def turning(v: TurningInput) -> dict:
-    theoretical = 1000 * v.cutting_speed_m_min / (pi * v.diameter_mm)
+def spindle_speeds(diameter_mm, cutting_speed_m_min, machine_max_rpm=None):
+    theoretical = 1000 * cutting_speed_m_min / (pi * diameter_mm)
     # Do not silently round to a speed a particular machine might not support.
-    upper = min(theoretical, v.machine_max_rpm or theoretical)
+    return theoretical, min(theoretical, machine_max_rpm or theoretical)
+
+def turning(v: TurningInput) -> dict:
+    theoretical, upper = spindle_speeds(v.diameter_mm, v.cutting_speed_m_min, v.machine_max_rpm)
     notes = []
     actual = v.actual_rpm
     if not actual:

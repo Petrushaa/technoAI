@@ -2,10 +2,12 @@ from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
 import json,re,sqlite3
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 from starlette.middleware.trustedhost import TrustedHostMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
+from .production import DevelopmentInput, PRESETS
+from .orchestrator import develop
 from .sources import ROOT, bundle, resolve_files, get_id, read_pdf, TECH_PDF
 from .engine import RULES, analyze_drawing, stock_candidates
 from .calc import AllowanceInput, TurningInput, NormInput, allowance, turning, norm, DEMO
@@ -89,7 +91,7 @@ def catalog_entry(doc,data):
 @app.get("/api/project")
 def project():
     data=bundle()
-    return {"files":data["files"],"drawings":[catalog_entry(x,data) for x in data["drawings"]],
+    return {"presets":list(PRESETS.values()),"files":data["files"],"drawings":[catalog_entry(x,data) for x in data["drawings"]],
             "task":data["task"],"stock":{"file":data["stock"]["file"],"date":data["stock"]["date"],"rows":len(data["stock"]["rows"])},
             "warnings":data["warnings"],"public_sources":CATALOG,"method":RULES["method"] if ".djvu" in data["curated"] else None}
 
@@ -98,8 +100,20 @@ def drawing(doc_id:str):
     d,data=get_project(doc_id)
     return {**analyze_drawing(d,data),"source_revision":doc_fingerprint(d,data),"reviews":drafts(doc_id,d,data)}
 
+def run_development(doc, data, options):
+    revision = doc_fingerprint(doc, data)
+    if options.source_revision is not None and options.source_revision != revision:
+        raise HTTPException(409, "Изменились исходники. Обновите проект перед пересчётом.")
+    reviews = {} if doc.get("uploaded") else drafts(doc["id"], doc, data)
+    return develop(doc, data, reviews, revision, options)
+
+@app.post("/api/drawings/{doc_id}/develop")
+def develop_drawing(doc_id: str, options: DevelopmentInput):
+    doc, data = get_project(doc_id)
+    return run_development(doc, data, options)
+
 @app.post("/api/drawings/upload")
-def upload(file:UploadFile=File(...)):
+def upload(file:UploadFile=File(...), development: str | None = Form(default=None)):
     name=(file.filename or "Чертёж.pdf").replace("\\","/").rsplit("/",1)[-1][:180]
     if not name.lower().endswith(".pdf"): raise HTTPException(415,"Загрузите PDF")
     b=file.file.read(TECH_PDF+1)
@@ -108,8 +122,16 @@ def upload(file:UploadFile=File(...)):
     fragments=[]
     try: pages=read_pdf(b,fragments=fragments)
     except Exception: raise HTTPException(422,"Не удалось прочитать PDF")
-    return {**analyze_drawing({"id":sha256(b).hexdigest()[:20],"name":name,"pages":pages,"fragments":fragments,"uploaded":True},bundle()),
-            "temporary":True,"reviews":{}}
+    digest = sha256(b).hexdigest()
+    doc = {"id":digest[:20],"name":name,"pages":pages,"fragments":fragments,"uploaded":True,"sha256":digest}
+    data = bundle()
+    if development is not None:
+        try:
+            options = DevelopmentInput.model_validate_json(development)
+        except ValidationError:
+            raise HTTPException(422, "Проверьте параметры автоматической разработки.") from None
+        return run_development(doc, data, options)
+    return {**analyze_drawing(doc,data),"temporary":True,"reviews":{}}
 
 @app.api_route("/api/source/{doc_id}",methods=["GET","HEAD"])
 def original(doc_id:str):

@@ -1,13 +1,14 @@
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
-import json,re,sqlite3
+import json,os,re,sqlite3
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field, ValidationError
 from .production import DevelopmentInput, PRESETS
-from .orchestrator import develop
+from .orchestrator import develop, preset_revision
+from .assistant import run_assistance
 from .sources import ROOT, bundle, resolve_files, get_id, read_pdf, TECH_PDF
 from .engine import RULES, analyze_drawing, stock_candidates
 from .calc import AllowanceInput, TurningInput, NormInput, allowance, turning, norm, DEMO
@@ -16,7 +17,7 @@ from .public_norms import PublicInput, public_estimate, example, CATALOG
 
 app=FastAPI(title="TechnoAI • локальный помощник технолога",docs_url=None,redoc_url=None)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1","localhost"])
-DB=ROOT/"runtime"/"reviews.sqlite3"
+DB=Path(os.environ["TECHNOAI_REVIEW_DB"]) if "TECHNOAI_REVIEW_DB" in os.environ else ROOT/"runtime"/"reviews.sqlite3"
 OK_ORIGIN=re.compile(r"^https?://(?:127\.0\.0\.1|localhost)(?::[0-9]{1,5})?$", re.I)
 
 @app.middleware("http")
@@ -91,7 +92,8 @@ def catalog_entry(doc,data):
 @app.get("/api/project")
 def project():
     data=bundle()
-    return {"presets":list(PRESETS.values()),"files":data["files"],"drawings":[catalog_entry(x,data) for x in data["drawings"]],
+    return {"presets":[{**p,"revision":preset_revision(key)} for key,p in PRESETS.items()],
+            "files":data["files"],"drawings":[catalog_entry(x,data) for x in data["drawings"]],
             "task":data["task"],"stock":{"file":data["stock"]["file"],"date":data["stock"]["date"],"rows":len(data["stock"]["rows"])},
             "warnings":data["warnings"],"public_sources":CATALOG,"method":RULES["method"] if ".djvu" in data["curated"] else None}
 
@@ -104,8 +106,10 @@ def run_development(doc, data, options):
     revision = doc_fingerprint(doc, data)
     if options.source_revision is not None and options.source_revision != revision:
         raise HTTPException(409, "Изменились исходники. Обновите проект перед пересчётом.")
+    if options.preset_revision is not None and options.preset_revision != preset_revision(options.preset_id):
+        raise HTTPException(409, "Изменился производственный пресет. Обновите проект перед пересчётом.")
     reviews = {} if doc.get("uploaded") else drafts(doc["id"], doc, data)
-    return develop(doc, data, reviews, revision, options)
+    return run_assistance(develop(doc, data, reviews, revision, options), options.assist)
 
 @app.post("/api/drawings/{doc_id}/develop")
 def develop_drawing(doc_id: str, options: DevelopmentInput):
@@ -216,3 +220,8 @@ def xlsx_export(doc_id:str):
     body=route_workbook(analyze_drawing(d,data),reviews,calcs,data["task"])
     return Response(body,media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition":"attachment; filename=TechnoAI-route-draft.xlsx"})
+
+
+from .workflow import router as workflow_router
+
+app.include_router(workflow_router)

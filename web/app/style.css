@@ -258,3 +258,15 @@ textarea{min-height:70px;resize:vertical}
   .local{font-size:11px}
 }
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*::after,*::before{transition:none!important}}
+.engineering {display:grid;gap:12px;min-width:0}
+.engineering .card-tools {align-items:end}
+.engineering .card-tools select {max-width:min(500px,80vw)}
+.eng-tabs,.eng-stats {display:flex;flex-wrap:wrap;gap:8px}
+.eng-tabs .btn[aria-pressed="true"] {background:var(--accent);color:white}
+.eng-stats p {margin:0;padding:6px 12px;border:1px solid var(--line);border-radius:8px}
+.eng-table {border-collapse:collapse;width:100%;margin:12px 0}
+.eng-table th,.eng-table td {text-align:left;padding:7px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.eng-table caption {caption-side:bottom;text-align:left;padding-top:8px}
+.eng-profiles summary {cursor:pointer;font-weight:650}
+.engineering fieldset {margin:10px 0;min-width:0;border:1px solid var(--line)}
+.engineering .source {display:inline-block;margin-right:8px}

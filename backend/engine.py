@@ -15,7 +15,7 @@ def find(pages, pattern):
         if m: return i,m
     return None
 
-def drawing_facts(d, data):
+def drawing_facts(d, data, *, material_answer=None, variant_answer=None):
     pages=d["pages"]
     def ev(pattern, label, value=None, caution=None):
         hit=find(pages,pattern)
@@ -32,6 +32,15 @@ def drawing_facts(d, data):
     if material:
         repair=re.match(r"(.*(?:4543-2016|4543-71|7293-85))",material["value"])
         if repair: material["value"]=repair[1]
+    conflicts=[]
+    identity_changed=False
+    if material_answer:
+        if material and material["value"].casefold()!=material_answer.value.casefold():
+            conflicts.append(("material","Указанный материал расходится с извлечённой надписью. Сверьте чертёж."))
+        elif not material:
+            identity_changed=True
+            material={"label":"Материал","value":material_answer.value,"origin":"answer",
+                      "source":reference(material_answer.source),"review":"Введено пользователем."}
     purpose=None
     options=[]
     if name:
@@ -42,9 +51,20 @@ def drawing_facts(d, data):
             purpose={"variant":mentioned[1],"figure":mentioned[2],
                      "source":reference(data["task"]["file"],excerpt=mentioned[0])}
         options=sorted({m.group(0) for pg in pages for m in re.finditer(re.escape(nv)+r"-\d{2}(?!\d)",pg)})
+    if variant_answer:
+        if purpose and (purpose["variant"],purpose["figure"])!=(variant_answer.variant,variant_answer.figure):
+            conflicts.append(("variant","Введённые исполнение или рис. расходятся с ТЗ."))
+        elif options and not purpose and variant_answer.variant not in {x.rsplit("-",1)[1] for x in options}:
+            conflicts.append(("variant","Введённое исполнение отсутствует среди распознанных обозначений."))
+        elif not purpose:
+            identity_changed=True
+            purpose={"variant":variant_answer.variant,"figure":variant_answer.figure,"origin":"answer",
+                     "source":reference(variant_answer.source)}
     facts=[v for v in (name,material) if v]
     if purpose:
-        facts.append({"label":"Исполнение по ТЗ","value":f'{purpose["variant"]}, рис. {purpose["figure"]}',
+        facts.append({"label":"Исполнение по ТЗ" if purpose.get("origin")!="answer" else "Указанное исполнение",
+                      **({"origin":"answer"} if purpose.get("origin")=="answer" else {}),
+                      "value":f'{purpose["variant"]}, рис. {purpose["figure"]}',
                       "source":purpose["source"],"review":"Остальные исполнения не включены автоматически."})
     material_text=material["value"] if material else ""
     casting=ev(r"Отливка.{0,30}?класса.{0,30}?группы\s*[а-яё]","Тип заготовки по чертежу")
@@ -61,7 +81,7 @@ def drawing_facts(d, data):
         if feat: facts.append(feat)
     # Feature values are extracted from evidence. Limit variant-specific features to the task-selected drawing view.
     spline=None
-    if purpose and purpose["figure"]=="1":
+    if purpose and purpose["figure"]=="1" and purpose.get("origin")!="answer":
         found={}
         for page,tokens in enumerate(d.get("fragments",[]),1):
             for ix,t in enumerate(tokens):
@@ -78,13 +98,14 @@ def drawing_facts(d, data):
             notes.append("ТЗ указывает шлицы, но не выделена ровно одна однозначная выноска. Подбор приостановлен.")
     thread=ev(r"M\s*\d{1,3}(?:[xх×]\d{1,2}(?:[.,]\d+)?)?\s*[-–]\s*[4-8][HhНнgG]",
               "Резьба (пример обнаруженной выноски)",caution="Не является полным перечнем резьб.")
-    if thread and not (options and not purpose): facts.append(thread)
+    unresolved_view=options and (not purpose or purpose.get("origin")=="answer")
+    if thread and not unresolved_view: facts.append(thread)
     pocket=ev(r"Ø\s*\d{1,3}(?:[.,]\d+)?\s*[HНhk]\s*[5-9]\b","Посадочная поверхность (пример выноски)",
               caution="Границы поверхности и единицы сверить на PDF.")
-    if pocket and not (options and not purpose): facts.append(pocket)
+    if pocket and not unresolved_view: facts.append(pocket)
     outer=ev(r"Ø\s*\d{1,3}(?:[.,]\d+)?\s*k\s*[5-9]\b","Наружная цилиндрическая посадка (пример)",
              caution="Это размер готовой поверхности, не режущий диаметр заготовки.")
-    if outer and drawing_type=="shaft" and not (options and not purpose): facts.append(outer)
+    if outer and drawing_type=="shaft" and not unresolved_view: facts.append(outer)
     if drawing_type=="casting":
         s=ev(r"7293-85(?P<m>\d{1,3},\d{1,3})","Масса готовой детали")
         if s:
@@ -94,8 +115,10 @@ def drawing_facts(d, data):
     return {"facts":facts,"issues":notes,"variant":purpose,"options":options,"type":drawing_type,
             "elements":[x for x in (spline,thread,pocket,outer) if x and x in facts],
             "requirements":[x for x in (casting,heat) if x],
-            "material":material,"name":name,"casting":casting,"heat":heat,"thread":thread,
-            "spline":spline,"pocket":pocket}
+            "material":material,"name":name,"casting":casting,"heat":heat,
+            "thread":None if unresolved_view and variant_answer and purpose else thread,
+            "spline":spline,"pocket":None if unresolved_view and variant_answer and purpose else pocket,
+            "conflicts":conflicts,"identity_changed":identity_changed}
 
 def propose_blank(features, data):
     drawing_type=features["type"]
@@ -132,12 +155,20 @@ def preliminary_route(features):
     return stages
 
 def equipment_for(stage, features, data):
+    if "profile_equipment" in data:
+        return [r for r in data["profile_equipment"] if stage in r["stages"]
+                and r["key"] not in data.get("excluded_equipment", ())][:5]
     pattern=STAGES[stage]["machine"]
     if stage=="blank":
-        pattern="литейн|формов|смеситель|плавильн" if features["casting"] else "отрезн|ленточнопильн|ковочн"
+        pattern={"rolled":"отрезн|ленточнопильн","forging":"ковочн"}.get(features.get("blank_method"))
+        if not pattern:
+            pattern="литейн|формов|смеситель|плавильн" if features["casting"] else "отрезн|ленточнопильн|ковочн"
     return machine_candidates(data,pattern)
 
 def tools_for(stage, data):
+    if "profile_tools" in data:
+        return [r for r in data["profile_tools"] if stage in r["stages"]
+                and r["key"] not in data.get("excluded_tools", ())][:5]
     return stock_candidates(data,STAGES[stage]["tool"],n=5,cut=(stage!="control"))
 
 def analyze_drawing(d, data):
@@ -162,7 +193,9 @@ def machine_candidates(data, pattern):
         if not re.search(r"[0-9]",s): continue
         if "ким global" not in s.lower() and not re.search(r"(?:[a-zа-я][0-9]{2,}|[0-9][a-zа-я][0-9]|[0-9]{3,}[a-zа-я]|[0-9]{4,}(?:\s|$))",s,re.I): continue
         if any(s==r["excerpt"] for r in rows): continue
-        rows.append({**reference(line["file"],line["page"],s,line["id"]), "key": stable_key(line["id"],line["page"],s)})
+        key=stable_key(line["id"],line["page"],s)
+        if key not in data.get("excluded_equipment", ()):
+            rows.append({**reference(line["file"],line["page"],s,line["id"]), "key":key})
     return rows[:5]
 
 def stock_candidates(data, pattern,n=20,cut=False):
@@ -172,7 +205,9 @@ def stock_candidates(data, pattern,n=20,cut=False):
         title=row["name"]
         if not re.search(pattern,title,re.I): continue
         if cut and (row["quantity"]<=0 or re.search(r"калибр|контрол|кольцо|пробк",title,re.I)): continue
-        out.append({**row,"key":stable_key(data["stock"]["file"],row["sheet"],row["row"],title,row["quantity"]),"source":reference(data["stock"]["file"],section=f'{row["sheet"]}!A{row["row"]}:B{row["row"]}',excerpt=title)})
+        key=stable_key(data["stock"]["file"],row["sheet"],row["row"],title,row["quantity"])
+        if key in data.get("excluded_tools", ()): continue
+        out.append({**row,"key":key,"source":reference(data["stock"]["file"],section=f'{row["sheet"]}!A{row["row"]}:B{row["row"]}',excerpt=title)})
         if len(out)==n: break
     return out
 

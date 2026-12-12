@@ -55,6 +55,11 @@ process.on("SIGINT",()=>{stop(0);process.exit(0);});
 process.on("SIGTERM",()=>{stop(0);process.exit(0);});
 try{
   if(!existsSync(next))throw new Error("Missing Next.js dependencies. See README.md.");
+  if(browserTest&&env.TECHNOAI_TEST_ENGINEERING==="1"){
+    if(!env.TECHNOAI_REVIEW_DB||existsSync(env.TECHNOAI_REVIEW_DB)||await busy(ap)||await busy(wp)){
+      throw new Error("Engineering browser test requires a new database path and free web/API ports.");
+    }
+  }
   if(!(await health(api))){
     if(await busy(ap))throw new Error("Port "+ap+" is already in use.");
     launch(python,["-m","backend.serve"],root);

@@ -1,4 +1,6 @@
 """One local, read-only development run. No approvals are created here."""
+from hashlib import sha256
+import json
 from math import isfinite
 
 from pydantic import ValidationError
@@ -22,6 +24,12 @@ CUTTING = {"turn", "mill", "bore", "thread", "spline", "finish"}
 TURN_FIELDS = ("diameter_mm", "length_mm", "cutting_speed_m_min", "feed_mm_rev", "passes")
 NORM_FIELDS = ("auxiliary_min", "service_rest_pct", "setup_min")
 TIME_KEYS = ("t_unit_min", "t_setup_min", "t_unit_calc_min")
+BLANK_METHODS = {"casting": "Отливка", "rolled": "Стальной прокат", "forging": "Поковка"}
+
+
+def preset_revision(preset_id, profile=None):
+    payload = json.dumps(profile if profile is not None else PRESETS[preset_id], sort_keys=True, ensure_ascii=False)
+    return sha256(payload.encode()).hexdigest()
 
 
 def value(item, origin, source, status=CHECK):
@@ -31,12 +39,13 @@ def value(item, origin, source, status=CHECK):
 
 
 class Development:
-    def __init__(self, doc, data, reviews, revision, request: DevelopmentInput):
+    def __init__(self, doc, data, reviews, revision, request: DevelopmentInput, profile=None):
         self.doc, self.data, self.request = doc, data, request
-        self.preset = PRESETS[request.preset_id]
+        self.preset = profile if profile is not None else PRESETS[request.preset_id]
         self.features = {}
         self.reviews = {k: v for k, v in reviews.items() if not v["stale"]}
         self.stale = [k for k, v in reviews.items() if v["stale"]]
+        self.review_conflicts = []
         self.questions = []
         self.ops = []
         self.prepared = {}
@@ -44,18 +53,24 @@ class Development:
         self.steps = dict.fromkeys(STEPS, WAIT)
         self.result = {
             "draft_only": True, "mode": "deterministic", "source_revision": revision,
+            "preset_revision": preset_revision(request.preset_id, profile),
             "drawing": {"id": doc["id"], "file": doc["name"], "sha256": doc["sha256"],
                         "temporary": bool(doc.get("uploaded"))},
             "sources": data["files"], "preset": self.preset, "production": {},
             "facts": [], "features": [], "requirements": [], "blank": None,
             "material": value(None, None, None), "variant": None,
             "operations": self.ops, "allowances": {}, "stale_reviews": self.stale,
+            "reviews_to_recheck": self.review_conflicts,
             "recommendations": [], "issues": list(data["warnings"]),
             "questions": self.questions, "steps": self.steps,
         }
 
     def ask(self, key, message, fields=(), status=NEED):
         self.questions.append({"id": key, "message": message, "fields": list(fields), "status": status})
+
+    def suspend_reviews(self):
+        self.review_conflicts.extend(self.reviews)
+        self.reviews.clear()
 
     def run(self):
         for step in STEPS:
@@ -84,10 +99,19 @@ class Development:
                     DONE if statuses else NEED)
 
     def drawing(self):
-        f = self.features = engine.drawing_facts(self.doc, self.data)
+        answers = {}
+        if self.request.material is not None:
+            answers["material_answer"] = self.request.material
+        if self.request.variant is not None:
+            answers["variant_answer"] = self.request.variant
+        f = self.features = engine.drawing_facts(self.doc, self.data, **answers)
+        if f["identity_changed"] or f["conflicts"]:
+            self.suspend_reviews()
+        for key, message in f["conflicts"]:
+            self.ask(key + ".conflict", message, status=CHECK)
         self.result["issues"].extend(f["issues"])
         def annotate(fact):
-            origin = "task" if fact["label"] == "Исполнение по ТЗ" else "drawing"
+            origin = fact.get("origin", "task" if fact["label"] == "Исполнение по ТЗ" else "drawing")
             return {**fact, "origin": origin, "status": CHECK}
 
         for fact in f["facts"]:
@@ -97,10 +121,10 @@ class Development:
             self.result["material"] = annotate(f["material"])
         self.result["features"] = [annotate(x) for x in f["elements"]]
         if not f["material"]:
-            self.ask("material", "Уточните материал по основной надписи.")
+            self.ask("material", "Уточните материал по основной надписи.", ("value", "source"))
         if not f["type"]:
             self.ask("drawing", "Уточните тип детали и разметку чертежа для построения маршрута.")
-        return NEED if not f["type"] or not f["material"] else DONE
+        return CHECK if f["conflicts"] else NEED if not f["type"] or not f["material"] else DONE
 
     def requirements(self):
         before = len(self.questions)
@@ -123,12 +147,15 @@ class Development:
         }
         self.result["stock_date"] = self.data["stock"]["date"]
         variant = self.features.get("variant")
-        self.result["variant"] = {**variant, "origin": "task", "status": CHECK} if variant else None
+        self.result["variant"] = {"origin": "task", **variant, "status": CHECK} if variant else None
         if self.features.get("options") and not variant:
-            self.ask("variant", "Уточните исполнение по чертежу.", self.features["options"])
+            self.ask("variant", "Уточните исполнение по чертежу.", ("variant", "figure", "source"))
+            self.result["variant_options"] = self.features["options"]
+        if variant and variant.get("origin") == "answer":
+            self.ask("variant.geometry", "Сверьте привязку выносок и переходов к указанному исполнению.", status=CHECK)
         self.result["requirements"] = [{**x, "origin": "drawing", "status": CHECK}
                                        for x in self.features.get("requirements", [])]
-        if variant and not self.features["spline"] and any("шлицев" in s.lower() for s in task["paragraphs"]):
+        if variant and variant.get("origin") != "answer" and not self.features["spline"] and any("шлицев" in s.lower() for s in task["paragraphs"]):
             self.ask("spline", "Сверьте выноску шлицев с исполнением по ТЗ.", status=CHECK)
         return CHECK if len(self.questions) > before else DONE
 
@@ -138,8 +165,21 @@ class Development:
             return NEED
         self.result["blank"] = {**blank, "origin": "rule", "status": SUGGEST}
         self.result["recommendations"].append({"target": "blank", **self.result["blank"]})
+        answer = self.request.blank
+        methods = ["casting"] if self.features["casting"] else ["rolled", "forging"]
+        self.result["blank"]["alternatives"] = [{"id": key, "title": BLANK_METHODS[key]} for key in methods]
+        if answer:
+            self.suspend_reviews()
+            if answer.method not in methods:
+                self.ask("blank.conflict", "Указанный тип заготовки расходится с чертежом или правилами подбора.", status=CHECK)
+                return CHECK
+            self.features["blank_method"] = answer.method
+            self.result["blank"]["selection"] = {**answer.model_dump(), "origin": "answer", "status": CHECK}
+            self.result["recommendations"][0]["selection"] = self.result["blank"]["selection"]
+            return CHECK
         if not self.features["casting"]:
-            self.ask("blank", "Уточните способ получения и размеры заготовки для сравнения проката и поковки.")
+            self.ask("blank", "Уточните способ получения и размеры заготовки для сравнения проката и поковки.",
+                     ("method", "dimensions", "source"))
         return SUGGEST
 
     def route(self):
@@ -168,6 +208,9 @@ class Development:
         def match(key, op):
             if kind == "tools" and not engine.STAGES[key]["tool"]:
                 return DONE
+            if kind == "tools" and key == "blank" and self.features.get("blank_method") == "forging":
+                self.ask("tools.blank", "Уточните оснастку для ковки. Каталог подбора оснастки не подключён.")
+                return NEED
             candidates = (engine.equipment_for(key, self.features, self.data)
                           if kind == "equipment" else engine.tools_for(key, self.data))
             op[kind] = [{**entry, "origin": "catalog", "status": SUGGEST} for entry in candidates]
@@ -211,7 +254,8 @@ class Development:
     def inputs(self, key, op):
         review = op["review"] or {}
         answer = self.request.operations.get(key)
-        supplied = answer.model_dump(exclude_none=True) if answer else {}
+        supplied = {key: block.model_dump(exclude_unset=True) for key in TIME_METHODS
+                    if (block := getattr(answer, key, None)) is not None}
         if review and not review["checked"]:
             if not supplied and any(review.get(k) for k in TIME_METHODS):
                 self.ask(f"reviews.{key}", "Сверьте сохранённые исходные данные операции.", status=CHECK)
@@ -239,7 +283,7 @@ class Development:
             else:
                 fields[name] = value(saved.get(name), "review", saved.get(basis), DONE)
         op.update(method=method, parameters=fields)
-        if changes and not changes.get(basis):
+        if any(v is not None for k, v in changes.items() if k != basis) and not changes.get(basis):
             # Retain missing fields in the same list even when the new source is absent.
             fields[basis] = value(None, None, None)
         inputs = {k: v["value"] for k, v in fields.items() if v["value"] is not None}
@@ -340,6 +384,8 @@ class Development:
     def validation(self):
         for key in self.stale:
             self.ask(f"reviews.{key}", "Повторно сверьте решение после изменения исходников.", status=CHECK)
+        for key in self.review_conflicts:
+            self.ask(f"reviews.{key}", "Сверьте прежнее решение с новыми ответами о детали или заготовке.", status=CHECK)
         for key in sorted(self.request.operations.keys() - {o["id"] for o in self.ops}):
             self.ask(f"operations.{key}", "Операция отсутствует в текущем маршруте.", status=CHECK)
         if self.request.batch and not self.request.batch_source:
@@ -364,5 +410,5 @@ class Development:
         return DONE
 
 
-def develop(doc, data, reviews, revision, request):
-    return Development(doc, data, reviews, revision, request).run()
+def develop(doc, data, reviews, revision, request, profile=None):
+    return Development(doc, data, reviews, revision, request, profile).run()

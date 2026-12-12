@@ -1,6 +1,7 @@
 "use client";
 import {useEffect,useRef,useState} from "react";
 import ReferenceCalc from "./reference-calc";
+import Engineering from "./engineering";
 import {Icon,Badge,PartCatalog,PdfView,SourceDrawer,ExportPreview} from "./workspace-parts";
 
 const API="/backend";
@@ -36,6 +37,8 @@ function Inputs({fields,form,setForm}) {
 }
 
 export default function Home() {
+  const [workId,setWorkId]=useState(null), [workInput,setWorkInput]=useState({});
+  const workGuard=useRef(null), uploadedFile=useRef(null);
   const [project,setProject]=useState(null), [route,setRoute]=useState(null), [loading,setLoading]=useState(true);
   const [err,setErr]=useState(""), [status,setStatus]=useState("");
   const [catalogQuery,setCatalogQuery]=useState(""),[catalogPhase,setCatalogPhase]=useState("all");
@@ -83,9 +86,11 @@ export default function Home() {
     window.addEventListener("beforeunload",warn);
     return ()=>window.removeEventListener("beforeunload",warn);
   },[unsaved]);
-  function canLeave(){return !saving&&(!unsaved||window.confirm("В операции есть несохранённые изменения. Выйти без сохранения?"));}
-  function navigate(key){
+  function canLeave(){return !saving&&(tab!=="engineering"||!workGuard.current||workGuard.current())&&
+    (!unsaved||window.confirm("В операции есть несохранённые изменения. Выйти без сохранения?"));}
+  function navigate(key,input={}){
     if(key===tab||!canLeave())return;
+    if(key==="engineering")setWorkInput(input);
     if(loading&&project){requestId.current++;setLoading(false);}
     if(tab==="route"){operationEpoch.current++;setRoute(null);setOpId("");setCardTab("route");setPendingCalc(false);}
     setTab(key);setErr("");setStatus("");setSourceOpen(false);
@@ -132,6 +137,7 @@ export default function Home() {
       if(mine!==requestId.current)return;
       if(uploadedURL.current)URL.revokeObjectURL(uploadedURL.current);
       uploadedURL.current=URL.createObjectURL(f);display(d,uploadedURL.current);
+      uploadedFile.current=f;
     }catch(e){if(mine===requestId.current)setErr(e.message);}
     finally{if(mine===requestId.current)setLoading(false);}
   }
@@ -185,7 +191,10 @@ export default function Home() {
     setStatus((payload.calculation||payload.norm||payload.public)?"Проверка операции и расчёт сохранены.":turn?.inputs.demo?"Проверка сохранена. Учебный расчёт не добавлен в маршрут.":"Проверка операции сохранена.");
   });
   function search(e){e.preventDefault();action(async ()=>setStock(await req("/stock?q="+encodeURIComponent(stockQuery.trim()))));}
-  const nav=[["catalog","Детали"],["inputs","ТЗ и источники"],["stock","Склад"],["allow","Припуск"],["norms","Справочные нормы"]];
+  const nav=[["catalog","Детали"],["engineering","Разработка"],["inputs","ТЗ и источники"],["stock","Склад"],["allow","Припуск"],["norms","Справочные нормы"]];
+  function beginEngineering(){
+    navigate("engineering",route?.temporary?{file:uploadedFile.current}:{drawing:route?.id});
+  }
   const activeSection=tab==="route"?"catalog":tab;
   const heading=tab==="route"?route?.title||"Карточка детали":nav.find(([id])=>id===tab)?.[1];
   const subtitle={catalog:"Выберите деталь, чтобы открыть чертёж и маршрут обработки.",
@@ -202,9 +211,9 @@ export default function Home() {
         <button type="button" className="brand" onClick={()=>navigate("catalog")} aria-label="TechnoAI, каталог деталей"><span className="brand-mark">T</span><span>TechnoAI<small>Рабочее место технолога</small></span></button>
         <nav className="side-nav" aria-label="Разделы проекта">
           <span className="side-label">ПРОЕКТ</span>
-          {nav.slice(0,2).map(([key,label])=><button type="button" key={key} aria-current={activeSection===key?"page":undefined} onClick={()=>navigate(key)}><Icon name={key}/>{label}{key==="catalog"&&project&&<small>{project.drawings.length}</small>}</button>)}
+          {nav.slice(0,3).map(([key,label])=><button type="button" key={key} aria-current={activeSection===key?"page":undefined} onClick={()=>navigate(key)}><Icon name={key}/>{label}{key==="catalog"&&project&&<small>{project.drawings.length}</small>}</button>)}
           <span className="side-label">ИНСТРУМЕНТЫ</span>
-          {nav.slice(2).map(([key,label])=><button type="button" key={key} aria-current={activeSection===key?"page":undefined} onClick={()=>navigate(key)}><Icon name={key}/>{label}</button>)}
+          {nav.slice(3).map(([key,label])=><button type="button" key={key} aria-current={activeSection===key?"page":undefined} onClick={()=>navigate(key)}><Icon name={key}/>{label}</button>)}
         </nav>
         <div className="side-footer"><i aria-hidden="true"/>Локальный проект</div>
       </aside>
@@ -229,6 +238,10 @@ export default function Home() {
           {err&&!(tab==="route"&&op&&cardTab==="route")&&<div role="alert" className="message error">{err} {!project&&<button className="btn" onClick={start}>Повторить</button>}</div>}
           {status&&tab!=="route"&&<div role="status" className="message success">{status}</div>}
           {tab==="catalog"&&<PartCatalog drawings={project?.drawings} query={catalogQuery} setQuery={setCatalogQuery} phase={catalogPhase} setPhase={setCatalogPhase} open={choose} loading={loading} error={err}/>}
+          {tab==="route"&&route&&<div className="card-tools"><button className="btn primary" onClick={beginEngineering}>Автоматическая разработка</button></div>}
+          {tab==="engineering"&&project&&<Engineering drawings={project.drawings} initialDrawing={workInput.drawing}
+            initialFile={workInput.file} activeId={workId} onActive={setWorkId} guard={workGuard}
+            onExpert={choose} request={req} post={post}/>}
           {loading&&project&&<p role="status" className="message">Открываю чертёж…</p>}
       {tab==="inputs"&&<section className="panel wide"><h2>Что требует техническое задание</h2>
         <p><strong>{project?.task?.production||"Тип производства не распознан"}</strong> · коэффициент загрузки {num(project?.task?.load_factor)}. Не применяется как множитель времени резания.</p>

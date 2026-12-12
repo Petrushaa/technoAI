@@ -61,9 +61,31 @@ class OperationAnswers(Answers):
         return self
 
 
+class MaterialAnswer(Answers):
+    value: str = Field(min_length=1, max_length=160)
+    source: str = Field(min_length=1, max_length=400)
+
+
+class VariantAnswer(Answers):
+    variant: str = Field(pattern=r"^[0-9]{2}$")
+    figure: str = Field(pattern=r"^[1-9][0-9]?$")
+    source: str = Field(min_length=1, max_length=400)
+
+
+class BlankAnswer(Answers):
+    method: Literal["casting", "rolled", "forging"]
+    dimensions: str = Field(min_length=1, max_length=400)
+    source: str = Field(min_length=1, max_length=400)
+
+
 class DevelopmentInput(Answers):
     preset_id: Literal[PRESET_ID] = PRESET_ID
     source_revision: str | None = Field(default=None, max_length=64)
+    preset_revision: str | None = Field(default=None, max_length=64)
+    assist: bool = False
+    material: MaterialAnswer | None = None
+    variant: VariantAnswer | None = None
+    blank: BlankAnswer | None = None
     batch: int | None = Field(default=None, ge=1, le=10000000)
     batch_source: str = Field(default="", max_length=400)
     operations: dict[str, OperationAnswers] = Field(default_factory=dict, max_length=100)

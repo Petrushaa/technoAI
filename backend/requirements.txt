@@ -4,3 +4,4 @@ pypdf>=6.8,<7
 pydantic>=2.10,<3
 python-multipart>=0.0.22,<1
 httpx>=0.28,<1
+openai>=1.40,<3

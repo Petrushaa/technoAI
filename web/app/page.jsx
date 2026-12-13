@@ -37,6 +37,8 @@ export default function Page() {
   const [projects, setProjects] = useState([]);
   const [pid, setPid] = useState(null);
   const [ov, setOv] = useState(null);
+  const [agentInfo, setAgentInfo] = useState(null);
+  useEffect(() => { get("/api/ws/agent").then(setAgentInfo).catch(() => setAgentInfo({configured: false})); }, []);
   const [tabs, setTabs] = useState([]);
   const [active, setActive] = useState(null);
   const [open, setOpen] = useState({});
@@ -270,7 +272,7 @@ export default function Page() {
       <span>Шагов: <b>{ov.stats.steps_confirmed}/{ov.stats.steps_total}</b></span>
       {dirtyCount > 0 ? <span className="unsaved">Есть несохранённые изменения: {dirtyCount}</span> : <span>Все изменения сохранены</span>}
       <span className="spacer"/>
-      <span>Агент GigaCowork: обмен пакетами вручную</span>
+      <span>{agentInfo == null ? "ChatGPT: проверяю…" : agentInfo.configured ? `ChatGPT: ${agentInfo.model}` : "ChatGPT: ключ не задан (.env)"}</span>
       <ThemeSwitch pref={pref} setPref={setPref}/>
     </footer>
 

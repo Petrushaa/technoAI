@@ -184,6 +184,8 @@ button.src{color:var(--acc-ink);text-decoration:underline;text-decoration-color:
 .move-menu button:hover:not(:disabled),.move-menu button:focus-visible{background:var(--hl)}
 .move-menu button:disabled{color:var(--mut)}
 .ops-foot{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:4px 14px 14px}
+.remarks{margin:0;padding:12px 14px 14px 32px;display:grid;gap:8px;font-size:13px;line-height:20px;color:var(--sec)}
+.remarks b{font-weight:500;color:var(--tx)}
 .why-note{margin:0;font-size:13px;line-height:20px;color:var(--sec)}
 .why-note b{font-weight:500;color:var(--tx)}
 .linkbtn{justify-self:start;border:0;background:none;padding:2px 0;font:inherit;font-size:13px;color:var(--acc-ink);text-decoration:underline;text-underline-offset:3px;cursor:pointer}
@@ -200,8 +202,6 @@ button.src{color:var(--acc-ink);text-decoration:underline;text-decoration-color:
 /* ---------- агент ---------- */
 .agent{display:grid;gap:12px;padding:16px;border-radius:12px;background:var(--card);box-shadow:inset 0 0 0 1px var(--acc-line);margin-bottom:20px}
 .agent h3{font-size:15px;font-weight:500;display:flex;gap:8px;align-items:center}
-.agent ol{margin:0;padding-left:20px;color:var(--sec);display:grid;gap:4px}
-.agent textarea{width:100%;min-height:120px;padding:10px;border-radius:8px;border:0;background:var(--bg);box-shadow:inset 0 0 0 1px var(--hl2);font:12px/18px var(--mono);resize:vertical}
 .agent .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .ok-msg{color:var(--pos);font-size:13px}
 .err{color:var(--neg);font-size:13px}
@@ -297,7 +297,7 @@ button.src{color:var(--acc-ink);text-decoration:underline;text-decoration-color:
 .status .spacer{flex:1}
 .status .unsaved{color:var(--acc-ink)}
 .theme{display:inline-flex;gap:2px;padding:2px;border-radius:6px;box-shadow:inset 0 0 0 1px var(--hl2)}
-.theme button{height:24px;padding:0 8px;border:0;border-radius:4px;background:transparent;color:var(--mut);font-size:12px}
+.theme button{white-space:nowrap;height:24px;padding:0 8px;border:0;border-radius:4px;background:transparent;color:var(--mut);font-size:12px}
 .theme button.on{background:var(--tx);color:var(--bg)}
 .top .theme button{height:24px}
 

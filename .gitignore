@@ -5,5 +5,6 @@ node_modules/
 .next/
 runtime/
 .env*
+!.env.example
 ~$*
 Приложение к заданию/

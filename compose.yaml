@@ -5,6 +5,10 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:${TECHNOAI_HOST_PORT:-3000}:3000"
+    environment:
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4.1-mini}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
     volumes:
       - runtime:/app/runtime
       - type: bind

@@ -819,7 +819,8 @@ class Workspace:
                 "part_steps": part_steps,
                 "step": {"n": n, "title": STEP_TITLE[n], **status,
                          "computed_at": s and s.get("computed_at"), "confirmed_at": s and s.get("confirmed_at")},
-                "fields": fields, "operations": self.operations(pid, part, st)}
+                "fields": fields, "operations": self.operations(pid, part, st),
+                "remarks": (s or {}).get("remarks") or []}
 
     # ---------- пакет для агента ----------
     def agent_packet(self, pid, part, n):
@@ -847,7 +848,7 @@ class Workspace:
         body = json.dumps(operation, ensure_ascii=False, sort_keys=True)
         reply = {"recommendations": [{"operation": "<id операции>", "key": "<ключ из candidates>", "reason": "<почему>"}]} \
             if n in (3, 5) else {"remarks": [{"field": "<id поля>", "text": "<замечание>"}]}
-        return {"version": 1, "package_id": uuid.uuid4().hex, "agent": "GigaCowork",
+        return {"version": 1, "package_id": uuid.uuid4().hex, "agent": "ChatGPT",
                 "fingerprint": sha256(body.encode()).hexdigest(), "task": task,
                 "rules": ["Отвечай только JSON по формату reply_format.",
                           "Не придумывай нормативы (припуски, режимы, Тв, Тпз): если данных нет, так и напиши.",

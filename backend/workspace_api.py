@@ -188,6 +188,28 @@ def agent_reply(pid: str, part: str, n: int, body: AgentReply):
     return guard(go)
 
 
+@router.get("/api/ws/agent")
+def agent_status():
+    from . import openai_agent
+    return openai_agent.status()
+
+
+@router.post("/api/ws/projects/{pid}/parts/{part}/steps/{n}/agent-ask")
+def agent_ask(pid: str, part: str, n: int):
+    """Один щелчок: пакет шага уходит в ChatGPT, ответ проверяется и раскладывается по полям."""
+    from . import openai_agent
+    n = step_no(n)
+    packet = guard(lambda: ws().agent_packet(pid, part, n))
+    try:
+        reply, model = openai_agent.ask(packet)
+    except openai_agent.AgentUnavailable as exc:
+        raise HTTPException(503, str(exc))
+    except openai_agent.AgentError as exc:
+        raise HTTPException(502, str(exc))
+    result = guard(lambda: ws().agent_reply(pid, part, n, reply))
+    return {"result": result, "model": model, "view": ws().step_view(pid, part, n)}
+
+
 @router.get("/api/ws/projects/{pid}/export/summary.xlsx")
 def export_summary(pid: str):
     from .ws_export import summary_workbook

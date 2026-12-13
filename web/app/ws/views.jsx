@@ -116,7 +116,7 @@ export function ReleaseView({ov}) {
       <a className="btn" href={`${base}/parts/${p.id}/export.xlsx`} download><Icon name="out"/>Скачать XLSX</a>
     </div>)}</div>
     <h2 className="section-title">Ещё не готово</h2>
-    <div className="note">Маршрутная карта по ГОСТ 3.1118 и пояснительная записка через агента GigaCowork запланированы, но в этой версии их нет.</div>
+    <div className="note">Маршрутная карта по ГОСТ 3.1118 и пояснительная записка запланированы, но в этой версии их нет.</div>
   </div>;
 }
 

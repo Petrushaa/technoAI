@@ -149,7 +149,7 @@ def test_threads_matched_to_taps_and_agent_limited_to_candidates(client):
     assert "М" in label.upper() and any(t in label.replace(" ", "") for t in ("10", "12", "18"))
 
     packet = client.get(f"{u}/3/agent-packet").json()
-    assert packet["agent"] == "GigaCowork" and packet["data"]["fields"]
+    assert packet["agent"] == "ChatGPT" and packet["data"]["fields"]
     f = next(x for x in packet["data"]["fields"] if x.get("candidates") and len(x["candidates"]) > 1)
     reply = {"recommendations": [{"operation": f["operation"], "key": f["candidates"][1]["key"], "reason": "тест"},
                                  {"operation": f["operation"], "key": "чужой-станок"}]}

@@ -48,7 +48,7 @@ function Choice({f, onSave, onAccept, onOpen}) {
   const cur = opts.find(o => o.key === f.value);
   const p = f.proposal;
   const pOpt = p && opts.find(o => o.key === p.key);
-  const who = p?.by === "agent" ? "агент GigaCowork" : "программа";
+  const who = p?.by === "agent" ? "ChatGPT" : "программа";
   const same = p && p.key === f.value;
   const other = p && pOpt && !same && f.status !== "confirmed";
   return <div className="choice">
@@ -57,9 +57,9 @@ function Choice({f, onSave, onAccept, onOpen}) {
         ? [cur.section, cur.cnc ? "ЧПУ " + cur.cnc : "универсальный", "в наличии " + cur.quantity + " шт."].filter(Boolean).join(" · ")
         : "на складе " + fmt(cur.quantity) + " " + (cur.unit || "шт")}</small></div>
       : f.value ? <div className="cur">{f.value}</div> : <div className="reason">Не выбрано</div>}
-    {same && p.why && !/^на складе\s[\d.,\s]+\S*$/i.test(p.why.trim()) && <p className="why-note"><b>Почему выбрала {who}:</b> {p.why}</p>}
+    {same && p.why && !/^на складе\s[\d.,\s]+\S*$/i.test(p.why.trim()) && <p className="why-note"><b>{p.by === "agent" ? "Почему выбрал ChatGPT" : "Почему выбрала программа"}:</b> {p.why}</p>}
     {other && <div className={"prop" + (p.by === "agent" ? " agent" : "")}>
-      <div className="who">{p.by === "agent" ? "Агент GigaCowork предлагает другой вариант" : "Программа предлагает другой вариант"}</div>
+      <div className="who">{p.by === "agent" ? "ChatGPT предлагает другой вариант" : "Программа предлагает другой вариант"}</div>
       <div className="pick">{pOpt.label}</div>
       {p.why && <div className="why">{p.why}</div>}
       <button className="btn small" type="button" onClick={() => onAccept(f.id)}>Взять этот вариант</button>
@@ -198,43 +198,28 @@ function OpsEditor({ops, onSave, setDirty}) {
   </section>;
 }
 
-function AgentPanel({base, n, onApplied, onClose}) {
-  const [packet, setPacket] = useState(null);
-  const [reply, setReply] = useState("");
-  const [msg, setMsg] = useState(null);
-  const [err, setErr] = useState("");
-  useEffect(() => { get(`${base}/steps/${n}/agent-packet`).then(setPacket).catch(e => setErr(e.message)); }, [n]);
-  const text = packet ? JSON.stringify(packet, null, 2) : "";
-  const copy = async () => {
-    try { await navigator.clipboard.writeText(text); setMsg({ok: "Пакет скопирован. Вставьте его в агента GigaCowork."}); }
-    catch { setMsg({err: "Не удалось скопировать автоматически: выделите текст в поле и скопируйте вручную."}); }
-  };
-  const send = async () => {
-    setErr(""); setMsg(null);
-    try {
-      const r = await post(`${base}/steps/${n}/agent-reply`, {reply});
-      const {applied, rejected} = r.result;
-      setMsg({ok: `Принято предложений: ${applied.length}.` + (rejected.length ? ` Отклонено: ${rejected.length} — ${rejected.map(x => x.why).join(" ")}` : "")});
-      onApplied(r.view);
-    } catch (e) { setErr(e.message); }
-  };
-  return <section className="agent" aria-label="Обмен с агентом GigaCowork">
-    <h3><Icon name="agent"/>Спросить агента GigaCowork <button className="btn small ghost" style={{marginLeft: "auto"}} type="button" onClick={onClose}>Закрыть</button></h3>
-    <ol>
-      <li>Нажмите «Скопировать пакет» и вставьте его в агента GigaCowork.</li>
-      <li>Скопируйте ответ агента целиком и вставьте в нижнее поле.</li>
-      <li>Нажмите «Вставить ответ агента». Предложения появятся у операций: их нужно принять или выбрать другое.</li>
-    </ol>
-    <p className="was">Агент выбирает только из кандидатов программы и не вводит нормативные числа. Всё остальное программа отклонит.</p>
-    {err && <p className="err">{err}</p>}
-    <textarea readOnly value={text} aria-label="Пакет для агента"/>
-    <div className="row"><button className="btn" type="button" onClick={copy} disabled={!packet}><Icon name="copy"/>Скопировать пакет</button></div>
-    <textarea value={reply} onChange={e => setReply(e.target.value)} placeholder='Ответ агента, например {"recommendations":[...]}' aria-label="Ответ агента"/>
-    <div className="row">
-      <button className="btn primary" type="button" onClick={send} disabled={!reply.trim()}>Вставить ответ агента</button>
-      {msg?.ok && <span className="ok-msg">{msg.ok}</span>}
-      {msg?.err && <span className="err">{msg.err}</span>}
-    </div>
+function AgentResult({res, fields, onClose}) {
+  const label = id => fields.find(f => f.id === id)?.label || id;
+  return <section className="agent" aria-live="polite" aria-label="Ответ ChatGPT">
+    <h3><Icon name="agent"/>ChatGPT{res.model && <span className="was">{res.model}</span>}
+      <button className="btn small ghost" style={{marginLeft: "auto"}} type="button" onClick={onClose}>Закрыть</button></h3>
+    {res.error ? <p className="err">{res.error}</p> : <>
+      <p>{res.applied.length
+        ? `Предложений: ${res.applied.length}. Они показаны у операций ниже. Там, где вариант ChatGPT отличается от выбора программы, нажмите «Взять этот вариант» или оставьте свой.`
+        : "ChatGPT не предложил изменений."}</p>
+      {res.rejected.length > 0 && <div className="reason neg">Отклонено программой: {res.rejected.length}.
+        {" "}{[...new Set(res.rejected.map(x => x.why))].join(" ")}</div>}
+    </>}
+    <p className="was">ChatGPT выбирает только из кандидатов программы и не вводит нормативные числа. Всё остальное программа отклоняет.</p>
+  </section>;
+}
+
+function Remarks({list, fields}) {
+  if (!list?.length) return null;
+  const label = id => fields.find(f => f.id === id)?.label;
+  return <section className="group">
+    <header><h3>Замечания ChatGPT</h3><span className="count">{list.length}</span></header>
+    <ul className="remarks">{list.map((r, i) => <li key={i}>{label(r.field) && <b>{label(r.field)}: </b>}{r.text}</li>)}</ul>
   </section>;
 }
 
@@ -264,6 +249,15 @@ export default function StepView({pid, part, n, focus, onGo, onOpenSource, refre
 
   const s = view.step;
   const compute = () => run("compute", () => post(`${base}/steps/${n}/compute`));
+  const askAgent = async () => {
+    setBusy("agent"); setAgent(null);
+    try {
+      const r = await post(`${base}/steps/${n}/agent-ask`);
+      setView(r.view); refreshOverview();
+      setAgent({model: r.model, ...r.result});
+    } catch (e) { setAgent({error: e.message}); }
+    finally { setBusy(""); }
+  };
   let primary;
   if (s.state === "new") primary = {label: STEP_VERB[n], do: compute, icon: "play"};
   else if (s.state === "recheck") primary = {label: "Пересчитать и сверить заново", do: compute, icon: "refresh"};
@@ -306,12 +300,14 @@ export default function StepView({pid, part, n, focus, onGo, onOpenSource, refre
       </div>
       {s.state !== "new" && <div className="secondary">
         <button className="btn" type="button" disabled={!!busy} onClick={compute}><Icon name="refresh"/>Пересчитать шаг</button>
-        <button className="btn" type="button" onClick={() => setAgent(a => !a)}><Icon name="agent"/>Спросить агента</button>
+        <button className="btn" type="button" disabled={!!busy} onClick={askAgent}>
+          {busy === "agent" ? <span className="spin" aria-hidden="true"/> : <Icon name="agent"/>}{busy === "agent" ? "ChatGPT думает…" : "Спросить ChatGPT"}</button>
         {n > 1 && <button className="btn ghost" type="button" onClick={() => onGo(n - 1)}>← {STEP_NAMES[n - 2]}</button>}
         {n < 8 && s.state !== "confirmed" && <button className="btn ghost" type="button" onClick={() => onGo(n + 1)}>{STEP_NAMES[n]} →</button>}
       </div>}
     </section>
-    {agent && <AgentPanel base={base} n={n} onApplied={v => { setView(v); refreshOverview(); }} onClose={() => setAgent(false)}/>}
+    {agent && <AgentResult res={agent} fields={view.fields} onClose={() => setAgent(null)}/>}
+    {s.state !== "new" && <Remarks list={view.remarks} fields={view.fields}/>}
     {n === 2 && s.state !== "new" && <OpsEditor ops={view.operations} setDirty={setDirty}
       onSave={list => run("ops", () => put(`${base}/operations`, {operations: list}))}/>}
     {s.state !== "new" && groups.map(key => {

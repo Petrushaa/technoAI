@@ -56,19 +56,21 @@ try{
   await call("Page.navigate",{url:appUrl});
   await checkLayout(1440,900,"start");
   // Новый проект из комплекта: 4 детали, автопроход, шаги, склад и оборудование.
-  await eventually(()=>visible("Создать проект из комплекта"));
-  await eventually(()=>runJS("!![...document.querySelectorAll('button')].find(b=>b.textContent.includes('Создать проект из комплекта')&&!b.disabled)"));
-  await clickRole("Создать проект из комплекта");
+  await eventually(()=>visible("Открыть комплект задания"));
+  await clickRole("Открыть комплект задания");
   await eventually(()=>visible("Посчитать все детали"));
   for(const part of ["Вал 1","Вал 2","Корпус 1","Корпус 2"]) if(!(await visible(part)))throw new Error("Part missing: "+part);
   await clickRole("Посчитать все детали");
-  await eventually(()=>visible("Открыть шаг 1")||visible("Сверено 0 из 8"),60000);
-  await eventually(()=>runJS("document.querySelector('.problems')?.innerText.includes('Перейти')"));
-  await clickRole("Оборудование");
+  await eventually(()=>visible("Пересчитать все детали"),60000);
+  await eventually(()=>runJS("document.querySelectorAll('.qcard .prob').length>0"));
+  await clickText(".partnav .lbl","Вал 1");
+  await eventually(()=>runJS("document.querySelectorAll('.stepper li').length===8"));
+  await runJS("[...document.querySelectorAll('.stepper button')].find(b=>b.textContent.includes('Оборудование')).click()");
   await eventually(()=>visible("Почему выбрала программа"));
-  if(!(await visible("Подтвердить: оборудование")))throw new Error("Primary step button not shown");
+  if(!(await visible("Подтвердить этап")))throw new Error("Primary step button not shown");
+  if(!(await runJS("document.querySelector('.stepper li.cur')?.textContent.includes('Этап 3')")))throw new Error("Current stage not marked");
   await checkLayout(1440,900,"step");
-  await clickRole("Предварительный маршрут");
+  await runJS("[...document.querySelectorAll('.stepper button')].find(b=>b.textContent.includes('Этап 2')).click()");
   await eventually(()=>runJS("document.querySelectorAll('.ops-edit .grip').length>2"));
   if(await runJS("!!document.querySelector('.strip')"))throw new Error("Duplicate step strip is back");
   const pointer=type=>runJS("(()=>{const g=document.querySelectorAll('.ops-edit .grip')[2];g.dispatchEvent(new PointerEvent('"+type+"',{bubbles:true,pointerId:1,button:0,clientX:5,clientY:5}));return true})()");
@@ -80,12 +82,14 @@ try{
   await checkLayout(1100,800,"step-1100");
   await checkLayout(820,800,"step-820");
   await viewport(1440,900);
-  await clickRole("Склад инструмента");
+  // Маршрут переставлен и не сохранён: программа спрашивает, уходить ли без сохранения. Отвечаем «да».
+  await runJS("window.confirm=()=>true");
+  await clickText(".side .nav .lbl","Склад инструмента");
   await eventually(()=>visible("Склад инструмента")&&runJS("!!document.querySelector('input[type=search],.search input')"));
   await typeInto(".search input","метчик m12");
   await eventually(()=>runJS("/Найдено\\s*\\d+/.test(document.body.innerText)&&document.body.innerText.includes('МЕТЧИК')"));
-  await runJS("[...document.querySelectorAll('.side button')].filter(b=>b.textContent.trim()==='Оборудование').pop().click()");
-  await eventually(()=>runJS("document.querySelector('main h1,.main h1')?.textContent.includes('Оборудование предприятия')"));
+  await clickText(".side .nav .lbl","Оборудование");
+  await eventually(()=>runJS("document.querySelector('.part-head h1')?.textContent.includes('Оборудование предприятия')"));
   await typeInto(".search input","16к20");
   await eventually(()=>visible("16К20"));
   for(const theme of ["Светлая","Тёмная"]){
@@ -94,7 +98,7 @@ try{
     await eventually(()=>runJS("document.documentElement.dataset.theme==="+JSON.stringify(want)));
   }
   if(browserExceptions.length)throw new Error("Page exceptions: "+browserExceptions.join(" / "));
-  console.log("BROWSER_OK: start, project of 4 parts, autopass, step 3 proposals and primary button, route reorder menu, 1440/1100/820 px, stock search, machine search, light/dark themes");
+  console.log("BROWSER_OK: start, project of 4 parts, autopass, stepper 1-8, step 3 proposals and primary button, route reorder menu, 1440/1100/820 px, stock search, machine search, light/dark themes");
 } finally {
   if(browserError && process.env.TECHNOAI_TEST_DEBUG==="1")console.log("Headless diagnostics:",browserError);
   ws?.close(); child.kill();

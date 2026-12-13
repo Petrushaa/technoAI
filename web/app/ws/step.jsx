@@ -227,14 +227,33 @@ function Remarks({list, fields}) {
   </section>;
 }
 
-export default function StepView({pid, part, n, focus, onGo, onOpenSource, refreshOverview, setDirty, toast}) {
+const STEP_ICON = n => "s" + n;
+const SHORT = ["Заготовка", "Маршрут", "Оборудование", "Припуски", "Инструмент", "Режимы", "Окончательный маршрут", "Норма времени"];
+
+/** Восемь этапов ТЗ по детали: где вы сейчас, что сверено, где вопросы. */
+function Stepper({steps, n, onGo}) {
+  const done = steps.filter(x => x.state === "confirmed").length;
+  return <ol className="stepper" aria-label={`Этапы детали: сверено ${done} из 8`}>
+    {steps.map(x => <li key={x.n} className={x.state + (x.n === n ? " cur" : "")}>
+      <button type="button" onClick={() => onGo(x.n)} aria-current={x.n === n ? "step" : undefined}
+        title={`${x.n}. ${x.title}: ${x.label}`}>
+        <span className="sico"><Icon name={x.state === "confirmed" && x.n !== n ? "check" : STEP_ICON(x.n)}/></span>
+        <span className="slbl"><span className="sn">Этап {x.n}</span>{SHORT[x.n - 1]}</span>
+        <span className="sstate">{x.state === "questions" ? `вопросов: ${x.questions}` : x.state === "recheck" ? "сверить заново"
+          : x.state === "confirmed" ? "сверен" : x.state === "computed" ? "ждёт сверки" : "не посчитан"}</span>
+      </button>
+    </li>)}
+  </ol>;
+}
+
+export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOpenSource, refreshOverview, setDirty, toast}) {
   const base = `/api/ws/projects/${pid}/parts/${part}`;
   const [view, setView] = useState(null);
   const [busy, setBusy] = useState("");
   const [agent, setAgent] = useState(false);
   const [err, setErr] = useState("");
   const load = () => get(`${base}/steps/${n}`).then(v => { setView(v); setErr(""); }).catch(e => setErr(e.message));
-  useEffect(() => { setView(null); setAgent(false); load(); }, [pid, part, n]);
+  useEffect(() => { setAgent(false); load(); }, [pid, part, n]);
 
   const run = async (label, fn) => {
     setBusy(label);
@@ -250,6 +269,7 @@ export default function StepView({pid, part, n, focus, onGo, onOpenSource, refre
   };
   if (err) return <div className="page"><p className="err">{err}</p></div>;
   if (!view) return <div className="page"><p className="was">Загружаю шаг…</p></div>;
+  const stale = view.step.n !== n;
 
   const s = view.step;
   const compute = () => run("compute", () => post(`${base}/steps/${n}/compute`));
@@ -262,18 +282,16 @@ export default function StepView({pid, part, n, focus, onGo, onOpenSource, refre
     } catch (e) { setAgent({error: e.message}); }
     finally { setBusy(""); }
   };
-  let primary;
+  let primary = null;
   if (s.state === "new") primary = {label: STEP_VERB[n], do: compute, icon: "play"};
   else if (s.state === "recheck") primary = {label: "Пересчитать и сверить заново", do: compute, icon: "refresh"};
-  else if (s.state === "confirmed") primary = n < 8 ? {label: `Дальше: ${STEP_NAMES[n].toLowerCase()}`, do: () => onGo(n + 1), icon: "arrow"}
-    : {label: "К выпуску документов", do: () => onGo("release"), icon: "arrow"};
-  else primary = {label: `Подтвердить: ${STEP_NAMES[n - 1].toLowerCase()}`, do: () => act.confirm(null), icon: "check"};
+  else if (s.state !== "confirmed") primary = {label: "Подтвердить этап", do: () => act.confirm(null), icon: "check"};
 
   const what = s.state === "new" ? STEP_HINT[n]
-    : s.state === "questions" ? `Заполните ${s.questions} пустых обязательных полей или отметьте «Оставить пустым». Подтверждение отметит сверенными все заполненные значения.`
-    : s.state === "computed" ? "Проверьте значения ниже. Кнопка отметит все заполненные поля шага как сверенные."
-    : s.state === "recheck" ? null
-    : n < 8 ? "Шаг сверен. Можно переходить к следующему." : "Все шаги детали сверены — можно выпускать документы.";
+    : s.state === "questions" ? `Заполните пустые обязательные поля (${s.questions}) или отметьте «Оставить пустым». Подтверждение отметит сверенными все заполненные значения.`
+    : s.state === "computed" ? "Проверьте значения в центре. Кнопка ниже отметит все заполненные поля этапа как сверенные."
+    : s.state === "recheck" ? (s.why || "Данные изменились после сверки.") + " Пересчитайте этап и подтвердите заново."
+    : n < 8 ? "Этап сверен. Переходите к следующему кнопкой «Далее»." : "Все этапы детали сверены. Можно выгружать сводную Тшт и Тпз.";
 
   const groups = [];
   const byOp = new Map();
@@ -283,46 +301,92 @@ export default function StepView({pid, part, n, focus, onGo, onOpenSource, refre
     byOp.get(key).push(f);
   }
   const opInfo = Object.fromEntries(view.operations.map(o => [o.id, o]));
+  const facts = view.part.facts || {};
+  const steps = view.part_steps || [];
+  const empty = view.fields.filter(f => (f.value == null || f.value === "") && f.required && f.status !== "skipped").length;
+  const pending = view.fields.filter(f => ["auto", "edited", "agent"].includes(f.status) && f.value != null && f.value !== "").length;
 
-  return <div className="page">
-    <div className="part-head">
-      <h1>{view.part.title}</h1>
-      <span className="sub">{view.part.type === "shaft" ? "Вал" : "Корпус"} · {view.part.facts.material || "материал не прочитан"}
-        {view.part.facts.mass_kg ? ` · ${fmt(view.part.facts.mass_kg)} кг` : ""}</span>
-      <button className="btn small ghost" type="button" onClick={() => onOpenSource({file: view.part.file, page: 1, file_id: part})}>
-        <Icon name="pdf"/>Открыть чертёж</button>
-    </div>
-    <section className="action">
-      <div>
-        <h2><span className="code acc">{n}</span>{STEP_NAMES[n - 1]} <Status s={s}/></h2>
-        {what && <p className="what">{what}</p>}
-        {s.state === "recheck" && <p className="why">{s.why || "Данные изменились после сверки."} Пересчитайте шаг и подтвердите заново.</p>}
+  return <div className={"wiz" + (stale ? " stale" : "")}>
+    <section className="card wiz-head">
+      <div className="wh-row">
+        <div className="wh-title">
+          <h2>{view.part.title}<span className="kind">{parts.find(p => p.id === part)?.type_label || "Деталь"}</span></h2>
+          <p>Этап {n} из 8 · {STEP_NAMES[n - 1]}</p>
+        </div>
+        <div className="wh-nav">
+          <button className="btn" type="button" disabled={n === 1} onClick={() => onGo(n - 1)}><Icon name="back"/>Назад</button>
+          <button className="btn next" type="button" onClick={() => onGo(n < 8 ? n + 1 : "release")}>
+            {n < 8 ? "Далее" : "К сводной"}<Icon name="arrow"/></button>
+        </div>
       </div>
-      <div className="btns">
-        <button className="btn primary big" type="button" disabled={!!busy} onClick={primary.do}>
-          {busy && busy !== "save" ? <span className="spin" aria-hidden="true"/> : <Icon name={primary.icon}/>}{primary.label}</button>
-      </div>
-      {s.state !== "new" && <div className="secondary">
-        <button className="btn" type="button" disabled={!!busy} onClick={compute}><Icon name="refresh"/>Пересчитать шаг</button>
-        <button className="btn" type="button" disabled={!!busy} onClick={askAgent}>
-          {busy === "agent" ? <span className="spin" aria-hidden="true"/> : <Icon name="agent"/>}{busy === "agent" ? "ChatGPT думает…" : "Спросить ChatGPT"}</button>
-        {n > 1 && <button className="btn ghost" type="button" onClick={() => onGo(n - 1)}>← {STEP_NAMES[n - 2]}</button>}
-        {n < 8 && s.state !== "confirmed" && <button className="btn ghost" type="button" onClick={() => onGo(n + 1)}>{STEP_NAMES[n]} →</button>}
-      </div>}
+      <Stepper steps={steps} n={n} onGo={onGo}/>
     </section>
-    {agent && <AgentResult res={agent} fields={view.fields} onClose={() => setAgent(null)}/>}
-    {s.state !== "new" && <Remarks list={view.remarks} fields={view.fields}/>}
-    {n === 2 && s.state !== "new" && <OpsEditor ops={view.operations} setDirty={setDirty}
-      onSave={list => run("ops", () => put(`${base}/operations`, {operations: list}))}/>}
-    {s.state !== "new" && groups.map(key => {
-      const op = opInfo[key];
-      const list = byOp.get(key);
-      if (n === 2 && key !== "_") return null;
-      return <section className="group" key={key}>
-        <header>{op ? <><span className="code">{op.number}</span><h3>{op.title}</h3></> : <h3>{n === 2 ? "Признаки с чертежа" : "Общие данные"}</h3>}</header>
-        {list.map(f => <FieldRow key={f.id} f={f} act={act} onOpen={onOpenSource} setDirty={setDirty} flash={focus === f.id}/>)}
-      </section>;
-    })}
-    {s.state === "new" && <div className="note">Шаг ещё не посчитан. Нажмите «{STEP_VERB[n]}» — программа заполнит всё, что может, и покажет, что нужно проверить.</div>}
+
+    <div className="wiz-body">
+      <aside className="wiz-left">
+        <section className="card info">
+          <h3>Деталь</h3>
+          <dl>
+            <dt>Материал</dt><dd>{facts.material || <span className="miss">не прочитан с чертежа</span>}</dd>
+            <dt>Масса</dt><dd>{facts.mass_kg ? `${fmt(facts.mass_kg)} кг` : <span className="miss">нет</span>}</dd>
+            {facts.hardness && <><dt>Твёрдость</dt><dd>{facts.hardness}</dd></>}
+            {facts.nitriding && <><dt>Термообработка</dt><dd>Азотирование{facts.nitriding_depth ? `, ${facts.nitriding_depth}` : ""}</dd></>}
+            {facts.threads?.length > 0 && <><dt>Резьбы</dt><dd>{facts.threads.length}</dd></>}
+          </dl>
+          <button className="btn wide" type="button" onClick={() => onOpenSource({file: view.part.file, page: 1, file_id: part})}>
+            <Icon name="pdf"/>Открыть чертёж</button>
+        </section>
+        {parts.length > 1 && <section className="card info">
+          <h3>Другие детали</h3>
+          <div className="plist2">{parts.filter(p => p.id !== part).map(p => <button type="button" key={p.id} onClick={() => onPart(p)}>
+            <span>{p.title}</span><span className="count">{p.done} из 8</span></button>)}</div>
+        </section>}
+      </aside>
+
+      <div className="wiz-main">
+        {s.state === "new" ? <section className="card blank-state">
+          <span className="big-ico"><Icon name={STEP_ICON(n)}/></span>
+          <h3>{STEP_NAMES[n - 1]}: этап ещё не посчитан</h3>
+          <p>{STEP_HINT[n]}</p>
+          <button className="btn primary big" type="button" disabled={!!busy} onClick={compute}>
+            {busy === "compute" ? <span className="spin" aria-hidden="true"/> : <Icon name="play"/>}{STEP_VERB[n]}</button>
+        </section> : <>
+          {n === 2 && <OpsEditor ops={view.operations} setDirty={setDirty}
+            onSave={list => run("ops", () => put(`${base}/operations`, {operations: list}))}/>}
+          {groups.map(key => {
+            const op = opInfo[key];
+            const list = byOp.get(key);
+            if (n === 2 && key !== "_") return null;
+            return <section className="group" key={key}>
+              <header>{op ? <><span className="code">{op.number}</span><h3>{op.title}</h3></> : <h3>{n === 2 ? "Признаки с чертежа" : "Общие данные"}</h3>}</header>
+              {list.map(f => <FieldRow key={f.id} f={f} act={act} onOpen={onOpenSource} setDirty={setDirty} flash={focus === f.id}/>)}
+            </section>;
+          })}
+        </>}
+      </div>
+
+      <aside className="wiz-right">
+        <section className={"card todo " + s.state}>
+          <div className="todo-h"><span className="code acc">{n}</span><h3>{STEP_NAMES[n - 1]}</h3></div>
+          <Status s={s}/>
+          <p>{what}</p>
+          {s.state !== "new" && s.state !== "confirmed" && <ul className="tally">
+            {empty > 0 && <li className="q"><b>{empty}</b> пустых обязательных полей</li>}
+            {pending > 0 && <li><b>{pending}</b> значений ждут сверки</li>}
+          </ul>}
+          {primary && s.state !== "new" && <button className="btn primary big wide" type="button" disabled={!!busy} onClick={primary.do}>
+            {busy && busy !== "save" && busy !== "agent" ? <span className="spin" aria-hidden="true"/> : <Icon name={primary.icon}/>}{primary.label}</button>}
+          {s.state !== "new" && <button className="btn wide" type="button" disabled={!!busy} onClick={compute}><Icon name="refresh"/>Пересчитать этап</button>}
+        </section>
+        {s.state !== "new" && <section className="card ai-card">
+          <div className="todo-h"><Icon name="agent"/><h3>ChatGPT</h3></div>
+          <p>{n === 3 || n === 5 ? "Предложит станок или инструмент из кандидатов программы и объяснит выбор." : "Проверит поля этапа и напишет замечания."} Решение остаётся за вами.</p>
+          <button className="btn wide" type="button" disabled={!!busy} onClick={askAgent}>
+            {busy === "agent" ? <span className="spin" aria-hidden="true"/> : <Icon name="agent"/>}{busy === "agent" ? "ChatGPT думает…" : "Спросить ChatGPT"}</button>
+        </section>}
+        {agent && <AgentResult res={agent} fields={view.fields} onClose={() => setAgent(null)}/>}
+        {s.state !== "new" && <Remarks list={view.remarks} fields={view.fields}/>}
+      </aside>
+    </div>
   </div>;
 }

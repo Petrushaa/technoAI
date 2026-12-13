@@ -19,11 +19,11 @@ const ROLE_HINT = {
 };
 
 /** Зона загрузки: перетаскивание или выбор файлов. */
-export function Drop({onFiles, busy, label = "Перетащите сюда файлы заказа или выберите их"}) {
+export function Drop({onFiles, busy, big, label = "Перетащите сюда файлы заказа или выберите их"}) {
   const input = useRef(null);
   const [over, setOver] = useState(false);
   const pick = list => { const files = [...(list || [])]; if (files.length) onFiles(files); };
-  return <div className={"drop" + (over ? " over" : "") + (busy ? " busy" : "")}
+  return <div className={"drop" + (big ? " big" : "") + (over ? " over" : "") + (busy ? " busy" : "")}
     onDragOver={e => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
     onDrop={e => { e.preventDefault(); setOver(false); if (!busy) pick(e.dataTransfer.files); }}>
     <Icon name="up"/>
@@ -32,6 +32,16 @@ export function Drop({onFiles, busy, label = "Перетащите сюда фа
     <input ref={input} type="file" multiple accept={ACCEPT} hidden onChange={e => { pick(e.target.files); e.target.value = ""; }}/>
   </div>;
 }
+
+const STEPS8 = ["Тип заготовки", "Предварительный маршрут", "Оборудование", "Припуски на поверхности", "Режущий инструмент",
+  "Режимы резания по переходам", "Окончательный маршрут", "Норма времени Тшт и Тпз"];
+
+const FORMATS = [
+  {t: "Чертежи деталей", ext: "PDF", ok: "Каждый чертёж становится деталью. Нужен PDF, выгруженный из CAD, с текстовым слоем."},
+  {t: "Каталог оборудования", ext: "PDF", ok: "Станки для этапа 3. Узнаётся по заголовку «Оборудование» или по таблице станков."},
+  {t: "Склад инструмента", ext: "XLSX", ok: "Остатки для этапа 5. Столбцы наименования и остатка ищутся по заголовкам."},
+  {t: "Техническое задание", ext: "DOCX", ok: "Тип производства, коэффициент загрузки и исполнение чертежа."},
+];
 
 export function StartView({projects, onCreate, onCreateFromFiles, onOpen, toast}) {
   const [name, setName] = useState("Новый заказ");
@@ -43,35 +53,56 @@ export function StartView({projects, onCreate, onCreateFromFiles, onOpen, toast}
   const add = list => setFiles(old => [...old.filter(o => !list.some(n => n.name === o.name)), ...list]);
   const run = async fn => { setBusy(true); try { await fn(); } catch (e) { toast(e.message, true); } finally { setBusy(false); } };
   const pdfs = files.filter(f => /\.pdf$/i.test(f.name)).length;
-  return <div className="pane"><div className="hero">
-    <h1>Проект — это заказ: чертежи деталей и данные вашего завода</h1>
-    <p>Загрузите файлы заказа. Программа сама разберёт, где чертёж, где каталог оборудования, склад и ТЗ, и по каждой детали
-      посчитает восемь шагов — от заготовки до Тшт и Тпз. Вы сверяете и подтверждаете; ничего не становится окончательным без вас.</p>
-    <Drop onFiles={add} busy={busy}/>
-    {files.length > 0 && <div className="kit" aria-label="Выбранные файлы">
-      {files.map(f => <div className="f" key={f.name}><Icon name={/\.pdf$/i.test(f.name) ? "pdf" : /\.xlsx$/i.test(f.name) ? "box" : "file"}/>
-        <b>{f.name}</b><small>{kb(f.size)}</small>
-        <button className="btn small ghost" type="button" aria-label={"Убрать " + f.name}
-          onClick={() => setFiles(files.filter(x => x !== f))}><Icon name="x"/></button></div>)}
-    </div>}
-    <div className="create">
-      <input className="inp" aria-label="Название проекта" value={name} onChange={e => setName(e.target.value)}/>
-      <button className="btn primary big" type="button" disabled={busy || files.length === 0}
-        onClick={() => run(() => onCreateFromFiles(name, files))}>
-        {busy ? <span className="spin" aria-hidden="true"/> : <Icon name="plus"/>}Создать проект из файлов</button>
+  return <div className="start">
+    <section className="card start-head">
+      <div className="wh-title"><h2>Новый проект</h2><p>Загрузите файлы заказа. Программа сама разберёт, что есть что, и посчитает восемь этапов по каждой детали.</p></div>
+      <div className="start-create">
+        <label className="sr" htmlFor="pname">Название проекта</label>
+        <input id="pname" className="inp" value={name} onChange={e => setName(e.target.value)}/>
+        <button className="btn primary big" type="button" disabled={busy || files.length === 0}
+          onClick={() => run(() => onCreateFromFiles(name, files))}>
+          {busy ? <span className="spin" aria-hidden="true"/> : <Icon name="arrow"/>}Создать проект</button>
+      </div>
+    </section>
+
+    <div className="start-body">
+      <section className="card info">
+        <h3>Что посчитает программа</h3>
+        <p className="muted">По каждой детали — восемь этапов из ТЗ. Вы сверяете и подтверждаете каждый.</p>
+        <ol className="steps8">{STEPS8.map((t, i) => <li key={t}><span className="sico"><Icon name={"s" + (i + 1)}/></span><span><small>Этап {i + 1}</small>{t}</span></li>)}</ol>
+      </section>
+
+      <section className="card upload">
+        <h3>Файлы заказа</h3>
+        <Drop onFiles={add} busy={busy} big/>
+        {files.length > 0 && <div className="kit" aria-label="Выбранные файлы">
+          {files.map(f => <div className="f" key={f.name}><Icon name={/\.pdf$/i.test(f.name) ? "pdf" : /\.xlsx$/i.test(f.name) ? "box" : "file"}/>
+            <b>{f.name}</b><small>{kb(f.size)}</small>
+            <button className="btn icon ghost" type="button" aria-label={"Убрать " + f.name}
+              onClick={() => setFiles(files.filter(x => x !== f))}><Icon name="x"/></button></div>)}
+        </div>}
+        {files.length > 0 && pdfs === 0 && <p className="note warn">Среди файлов нет PDF. Без чертежей деталей не будет — их можно добавить позже в разделе «Файлы проекта».</p>}
+        {kitDrawings > 0 && <p className="muted">Нет своих файлов под рукой?{" "}
+          <button className="link" type="button" disabled={busy} onClick={() => run(() => onCreate("Комплект задания хакатона"))}>
+            Открыть комплект задания</button>: {kitDrawings} чертежа, оборудование и склад из папки «Приложение к заданию».</p>}
+      </section>
+
+      <section className="card info formats">
+        <h3>Какие файлы подходят</h3>
+        {FORMATS.map(f => <div className="fmt" key={f.t}><div className="fmt-h"><b>{f.t}</b><span className="ext">{f.ext}</span></div><p>{f.ok}</p></div>)}
+        <div className="fmt no"><div className="fmt-h"><b>Не подойдут</b></div>
+          <p>Сканы и фото чертежей, DWG и DXF, старый Excel (XLS) и CSV. Размеры с геометрии чертежа не читаются — их вводит технолог.</p></div>
+      </section>
     </div>
-    {files.length > 0 && pdfs === 0 && <p className="was">Среди файлов нет PDF. Без чертежей деталей не будет — их можно добавить позже во вкладке «Файлы проекта».</p>}
-    {kitDrawings > 0 && <p className="was">Нет своих файлов под рукой?{" "}
-      <button className="link" type="button" disabled={busy} onClick={() => run(() => onCreate("Комплект задания хакатона"))}>
-        Открыть комплект задания</button> — {kitDrawings} чертежа, оборудование и склад из папки «Приложение к заданию».</p>}
-    {projects.length > 0 && <>
-      <h2 className="section-title">Открыть проект</h2>
-      <div className="cards">{projects.map(p => <button className="pcard" type="button" key={p.id} onClick={() => onOpen(p.id)}>
-        <span className="t">{p.name}</span>
-        <span className="was">изменён {new Date(p.updated).toLocaleString("ru")}</span>
-      </button>)}</div>
-    </>}
-  </div></div>;
+
+    {projects.length > 0 && <section className="card plist-card">
+      <h3>Мои проекты <span className="count">{projects.length}</span></h3>
+      <div className="rows">{projects.map(p => <button className="row-btn" type="button" key={p.id} onClick={() => onOpen(p.id)}>
+        <span className="tile"><Icon name="box"/></span>
+        <span className="rt"><b>{p.name}</b><small>изменён {new Date(p.updated).toLocaleString("ru", {dateStyle: "long", timeStyle: "short"})}</small></span>
+        <Icon name="chev"/></button>)}</div>
+    </section>}
+  </div>;
 }
 
 /** Файлы проекта: что программа распознала, добавить и убрать файлы. */
@@ -115,36 +146,82 @@ export function FilesView({ov, onChanged, onOpen, toast}) {
   </div>;
 }
 
-export function Overview({ov, onOpenStep, onRunAll, running, onOpen}) {
+export function Overview({ov, onOpenPart, onOpenStep, onRunAll, running, onProblems, onGo}) {
   const s = ov.stats;
-  return <div className="page">
-    <div className="part-head"><h1>{ov.project.name}</h1><span className="sub">{ov.params.production || "тип производства не прочитан"} · Кз {fmt(ov.params.load_factor) || "—"} · партия {ov.params.batch || "не задана"}</span></div>
-    <div className="lead">
-      <span className="big">{s.steps_confirmed}<small> из {s.steps_total}</small></span>
-      <p>шагов сверено по {ov.parts.length} деталям · операций с подтверждёнными Тшт и Тпз: {s.confirmed_ops} из {s.ops}</p>
-    </div>
-    {!ov.parts.some(p => p.started) && <section className="action">
-      <div><h2>Посчитать все детали</h2><p className="what">Программа пройдёт восемь шагов по всем {ov.parts.length} деталям: заготовка, маршрут, станки, припуски,
-        инструмент, режимы, окончательный маршрут, нормы. Потом останется сверить.</p></div>
-      <div className="btns"><button className="btn primary big" type="button" disabled={running} onClick={onRunAll}>
-        {running ? <span className="spin" aria-hidden="true"/> : <Icon name="play"/>}Посчитать все детали</button></div>
-    </section>}
-    <h2 className="section-title">Детали</h2>
-    <div className="cards">{ov.parts.map(p => {
-      const next = p.steps.find(x => x.state !== "confirmed") || p.steps[7];
-      return <div className="pcard" key={p.id}>
-        <span className="t"><Icon name="part"/>{p.title}<small>{p.type_label}</small></span>
-        <div className="track" aria-label={`Сверено шагов: ${p.done} из 8`}>{p.steps.map(x => <i key={x.n} className={x.state} title={`${x.n} ${x.title}: ${x.label}`}/>)}</div>
-        <span className="was">Сверено {p.done} из 8 · следующий: {next.n} {next.title}</span>
-        <div className="rowbtns" style={{justifyContent: "flex-start"}}>
-          <button className="btn small primary" type="button" onClick={() => onOpenStep(p.id, next.n)}>Открыть шаг {next.n}</button>
-          <button className="btn small ghost" type="button" onClick={() => onOpen({type: "drawing", part: p.id, title: p.file, file: p.file, page: 1})}><Icon name="pdf"/>Чертёж</button>
+  const started = ov.parts.some(p => p.started);
+  return <div className="dash">
+    <div className="dash-l">
+      <section className="card proj">
+        <span className="tile big"><Icon name="box"/></span>
+        <div>
+          <h2>{ov.project.name}</h2>
+          <dl className="params">
+            <div><dt>Производство</dt><dd>{ov.params.production || <span className="miss">не прочитано из ТЗ</span>}</dd></div>
+            <div><dt>Кз</dt><dd>{fmt(ov.params.load_factor) || <span className="miss">нет</span>}</dd></div>
+            <div><dt>Партия</dt><dd>{ov.params.batch || <button className="link" type="button" onClick={() => onGo("task")}>задать</button>}</dd></div>
+          </dl>
         </div>
-      </div>;
-    })}</div>
-    <h2 className="section-title">Что дальше</h2>
-    <div className="note">Внизу — панель «Проверить»: все пустые поля и вопросы по проекту, с переходом к месту. Склад и оборудование можно править в разделе
-      «Данные завода»: подбор сразу учитывает изменения, а уже сверенные шаги помечаются «Требует повторной сверки».</div>
+      </section>
+
+      <section className="card banner">
+        <div className="bn-text">
+          <b className="bn-num">{s.steps_confirmed}<small> из {s.steps_total}</small></b>
+          <span>этапов сверено по {ov.parts.length} {plural(ov.parts.length, "детали", "деталям", "деталям")}</span>
+          <span className="bn-sub">Операций с подтверждёнными Тшт и Тпз: {s.confirmed_ops} из {s.ops}</span>
+        </div>
+        <button className="btn light big" type="button" disabled={running || !ov.parts.length} onClick={onRunAll}>
+          {running ? <span className="spin" aria-hidden="true"/> : <Icon name={started ? "refresh" : "play"}/>}{started ? "Пересчитать все детали" : "Посчитать все детали"}</button>
+      </section>
+
+      <section className="card parts">
+        <h3>Детали <span className="count">{ov.parts.length}</span></h3>
+        {ov.parts.length === 0 && <p className="muted">Чертежей нет. <button className="link" type="button" onClick={() => onGo("files")}>Добавьте PDF в файлы проекта</button>.</p>}
+        {ov.parts.map(p => {
+          const next = p.steps.find(x => x.state !== "confirmed");
+          return <button className="row-btn" type="button" key={p.id} onClick={() => onOpenPart(p)}>
+            <span className="tile"><Icon name={p.type === "casting" ? "box" : "s1"}/></span>
+            <span className="rt"><b>{p.title}</b><small>{p.type_label} · {next ? `следующий: этап ${next.n}, ${next.title.toLowerCase()}` : "все этапы сверены"}</small></span>
+            <span className="track" aria-label={`Сверено ${p.done} из 8`}>{p.steps.map(x => <i key={x.n} className={x.state} title={`${x.n}. ${x.title}: ${x.label}`}/>)}</span>
+            <span className="count">{p.done} из 8</span>
+            <Icon name="chev"/>
+          </button>;
+        })}
+      </section>
+    </div>
+
+    <section className="card qcard">
+      <h3>Вопросы по проекту <span className="count">{ov.problems.length}</span>
+        {ov.problems.length > 0 && <button className="link" type="button" onClick={onProblems}>Все вопросы</button>}</h3>
+      {ov.problems.length === 0 && <p className="ok-msg">{started ? "Вопросов нет." : "Вопросы появятся после расчёта."}</p>}
+      {ov.problems.slice(0, 8).map((x, i) => <Problem key={i} x={x} onOpenStep={onOpenStep} onTask={() => onGo("task")}/>)}
+    </section>
+  </div>;
+}
+
+function Problem({x, onOpenStep, onTask}) {
+  return <button className={"prob " + (x.kind === "recheck" ? "recheck" : "q")} type="button"
+    onClick={() => x.part ? onOpenStep(x.part, x.step, x.field) : onTask()}>
+    <span className="pic" aria-hidden="true"/>
+    <span className="pw"><small>{x.part_title}{x.step ? ` · этап ${x.step}, ${x.step_title.toLowerCase()}` : ""}</small>
+      <b>{x.label}</b><span>{x.text}</span></span>
+    <Icon name="chev"/>
+  </button>;
+}
+
+export function ProblemsView({ov, onOpenStep, onTask}) {
+  const groups = [];
+  for (const x of ov.problems) {
+    const key = x.part_title;
+    let g = groups.find(y => y.key === key);
+    if (!g) groups.push(g = {key, list: []});
+    g.list.push(x);
+  }
+  return <div className="page">
+    {ov.problems.length === 0 && <section className="card"><p className="ok-msg">Вопросов нет: все обязательные поля заполнены и сверены.</p></section>}
+    {groups.map(g => <section className="card qcard" key={g.key}>
+      <h3>{g.key} <span className="count">{g.list.length}</span></h3>
+      {g.list.slice(0, 200).map((x, i) => <Problem key={i} x={x} onOpenStep={onOpenStep} onTask={onTask}/>)}
+    </section>)}
   </div>;
 }
 
@@ -179,7 +256,7 @@ export function ReleaseView({ov}) {
   const base = `${API}/ws/projects/${ov.project.id}`;
   return <div className="page">
     <div className="part-head"><h1>Выпуск документов</h1></div>
-    {draft && <div className="note warn" style={{marginBottom: 16}}><b>Черновик.</b> Не всё сверено: вопросов в панели «Проверить» — {ov.problems.length}, операций с подтверждёнными Тшт и Тпз —
+    {draft && <div className="note warn" style={{marginBottom: 16}}><b>Черновик.</b> Не всё сверено: вопросов в разделе «Вопросы» — {ov.problems.length}, операций с подтверждёнными Тшт и Тпз —
       {" "}{ov.stats.confirmed_ops} из {ov.stats.ops}. Документы выгрузятся с пометкой «Черновик, требует проверки технологом».</div>}
     <section className="action">
       <div><h2>Сводная таблица Тшт и Тпз</h2><p className="what">Все детали и операции: То, Тв, а, Тшт, Тпз, Тшт-к и статус сверки. Прямой ответ на цель ТЗ.</p></div>
@@ -214,10 +291,10 @@ export function NormsView() {
   </div>;
 }
 
-export function DrawingView({tab, pid}) {
+export function DrawingView({tab, pid, onBack}) {
   const url = (pid ? `${API}/ws/projects/${pid}/files/${tab.part}` : `${API}/source/${tab.part}`) + `#page=${tab.page || 1}`;
   return <div className="pdf">
-    <div className="bar"><Icon name="pdf"/><span>{tab.file}{tab.page ? ` · лист ${tab.page}` : ""}</span>{tab.excerpt && <span className="was">«{tab.excerpt}»</span>}
+    <div className="bar">{onBack && <button className="btn small" type="button" onClick={onBack}><Icon name="back"/>Вернуться</button>}<Icon name="pdf"/><span>{tab.file}{tab.page ? ` · лист ${tab.page}` : ""}</span>{tab.excerpt && <span className="was">«{tab.excerpt}»</span>}
       <span className="spacer"/><a href={url} target="_blank" rel="noreferrer">Открыть в новой вкладке</a></div>
     <iframe title={"Чертёж " + tab.file} src={url}/>
   </div>;

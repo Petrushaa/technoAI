@@ -1,5 +1,8 @@
 """Проект из загруженных файлов: распознавание по содержимому, свои справочники у каждого проекта."""
+from io import BytesIO
+
 import pytest
+from pypdf import PdfWriter
 from fastapi.testclient import TestClient
 
 from backend import main, plant_api, workspace_api
@@ -146,3 +149,41 @@ def test_file_names_cannot_escape_project_folder(client):
                     files=[("files", ("../../evil.pdf", b"%PDF-1.4\n%%EOF", "application/pdf"))])
     assert r.json()["saved"] == ["evil.pdf"]
     assert (workspace_api.ws().files_dir(pid) / "evil.pdf").is_file()
+
+
+
+@pytest.mark.parametrize(("origin", "status"), [
+    ("https://technoai.example.com", 200),
+    ("http://127.0.0.1:3000", 200),
+    ("http://technoai.example.com", 403),
+    ("https://technoai.example.com:8443", 403),
+    ("https://unrelated.example", 403),
+    ("null", 403),
+])
+def test_project_upload_origin(client, monkeypatch, origin, status):
+    monkeypatch.setattr(main, "ALLOWED_ORIGINS",
+                        main.parse_allowed_origins(" https://technoai.example.com "))
+    pdf = BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(width=100, height=100)
+    writer.write(pdf)
+    response = client.post("/api/ws/projects/upload", headers={"Origin": origin},
+                           files={"files": ("test.pdf", pdf.getvalue(), "application/pdf")})
+    assert response.status_code == status, response.text
+    if status == 200:
+        assert response.json()["upload"]["saved"] == ["test.pdf"]
+    else:
+        assert response.text == "Local requests only"
+
+
+def test_public_origin_denied_by_default(client, monkeypatch):
+    monkeypatch.setattr(main, "ALLOWED_ORIGINS", main.parse_allowed_origins(""))
+    response = client.post("/api/ws/projects/upload", headers={"Origin": "https://technoai.example.com"})
+    assert response.status_code == 403
+
+
+@pytest.mark.parametrize("value", ["*", "https://*.example.com", "https://example.com/",
+                                   "https://user@example.com", "https://example.com:65536"])
+def test_invalid_public_origin_config(value):
+    with pytest.raises(ValueError, match=main.ORIGIN_ENV):
+        main.parse_allowed_origins(value)

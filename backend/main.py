@@ -21,10 +21,34 @@ app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1","localhost"
 DB=Path(os.environ["TECHNOAI_REVIEW_DB"]) if "TECHNOAI_REVIEW_DB" in os.environ else ROOT/"runtime"/"reviews.sqlite3"
 OK_ORIGIN=re.compile(r"^https?://(?:127\.0\.0\.1|localhost)(?::[0-9]{1,5})?$", re.I)
 
+
+# Keep loopback access by default; deployed frontends must be opted in explicitly.
+ORIGIN_ENV = "TECHNOAI_ALLOWED_ORIGINS"
+PUBLIC_ORIGIN = re.compile(
+    r"https?://[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::([0-9]{1,5}))?"
+)
+
+
+def parse_allowed_origins(value: str) -> frozenset[str]:
+    origins = frozenset(item.strip().lower() for item in value.split(",") if item.strip())
+    for origin in origins:
+        match = PUBLIC_ORIGIN.fullmatch(origin)
+        if not match or (match[1] and not 1 <= int(match[1]) <= 65535):
+            raise ValueError(f"{ORIGIN_ENV} must contain exact HTTP(S) origins without paths or wildcards")
+    return origins
+
+
+ALLOWED_ORIGINS = parse_allowed_origins(os.environ.get(ORIGIN_ENV, ""))
+
+
+def write_origin_allowed(origin: str) -> bool:
+    return bool(OK_ORIGIN.fullmatch(origin)) or origin.lower() in ALLOWED_ORIGINS
+
+
 @app.middleware("http")
 async def local_write(request:Request, call_next):
     origin=request.headers.get("origin")
-    if request.method not in ("GET","HEAD","OPTIONS") and origin and not OK_ORIGIN.fullmatch(origin):
+    if request.method not in ("GET","HEAD","OPTIONS") and origin and not write_origin_allowed(origin):
         return Response("Local requests only",status_code=403)
     length=request.headers.get("content-length","0")
     if len(length)>10 or not length.isascii() or not length.isdecimal(): return Response("Invalid length",status_code=400)

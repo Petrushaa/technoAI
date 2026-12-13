@@ -10,6 +10,7 @@
   OPENAI_MODEL     модель, по умолчанию gpt-4.1-mini
   OPENAI_BASE_URL  необязательно: свой адрес совместимого API или прокси
   OPENAI_TIMEOUT   секунды на ответ, по умолчанию 90
+  OPENAI_PROXY     необязательно: HTTP(S)-прокси, если с сервера нет прямого доступа к OpenAI
 """
 import json
 import os
@@ -53,6 +54,7 @@ def settings():
         "model": os.getenv("OPENAI_MODEL", "").strip() or DEFAULT_MODEL,
         "base_url": os.getenv("OPENAI_BASE_URL", "").strip() or None,
         "timeout": float(os.getenv("OPENAI_TIMEOUT", "90") or 90),
+        "proxy": os.getenv("OPENAI_PROXY", "").strip() or None,
     }
 
 
@@ -100,7 +102,11 @@ def client(s):
         from openai import OpenAI
     except ImportError as exc:
         raise AgentUnavailable("Не установлена библиотека openai: выполните установку зависимостей (Install-TechnoAI.cmd).") from exc
-    return OpenAI(api_key=s["key"], base_url=s["base_url"], timeout=s["timeout"], max_retries=1)
+    http = None
+    if s.get("proxy"):
+        import httpx
+        http = httpx.Client(proxy=s["proxy"], timeout=s["timeout"])
+    return OpenAI(api_key=s["key"], base_url=s["base_url"], timeout=s["timeout"], max_retries=1, http_client=http)
 
 
 def ask(packet, *, _client=None):
@@ -132,6 +138,16 @@ def ask(packet, *, _client=None):
         raise AgentError("Модель вернула не JSON.") from exc
 
 
+def root_cause(exc):
+    """Самая глубокая причина сетевой ошибки: DNS, отказ соединения, TLS, таймаут."""
+    seen, cur = set(), exc
+    while (cur.__cause__ or cur.__context__) and id(cur) not in seen:
+        seen.add(id(cur))
+        cur = cur.__cause__ or cur.__context__
+    text = str(cur).strip() or type(cur).__name__
+    return f"{type(cur).__name__}: {text}"[:240]
+
+
 def describe(exc):
     name = type(exc).__name__
     code = getattr(exc, "status_code", None)
@@ -146,7 +162,9 @@ def describe(exc):
     if name in ("APITimeoutError",):
         return "OpenAI не ответил вовремя. Попробуйте ещё раз."
     if name in ("APIConnectionError",):
-        return "Нет связи с OpenAI. Проверьте интернет или OPENAI_BASE_URL."
+        return ("Нет связи с OpenAI: сервер не может достучаться до " + (settings()["base_url"] or "api.openai.com")
+                + ". Причина: " + root_cause(exc) + ". Проверьте выход в интернет с сервера, "
+                "а если OpenAI оттуда недоступен — задайте OPENAI_PROXY (прокси) или OPENAI_BASE_URL.")
     if code == 400:
         return "OpenAI отклонил запрос (400): " + str(getattr(exc, "message", exc))[:300]
     return f"Ошибка OpenAI: {name}: {str(exc)[:300]}"

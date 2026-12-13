@@ -8,7 +8,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field, ValidationError
 from .production import DevelopmentInput, PRESETS
 from .orchestrator import develop, preset_revision
-from .assistant import run_assistance
+from .recommendations import with_recommendations
 from .sources import ROOT, bundle, resolve_files, get_id, read_pdf, TECH_PDF
 from .engine import RULES, analyze_drawing, stock_candidates
 from .calc import AllowanceInput, TurningInput, NormInput, allowance, turning, norm, DEMO
@@ -147,7 +147,7 @@ def run_development(doc, data, options):
     if options.preset_revision is not None and options.preset_revision != preset_revision(options.preset_id):
         raise HTTPException(409, "Изменился производственный пресет. Обновите проект перед пересчётом.")
     reviews = {} if doc.get("uploaded") else drafts(doc["id"], doc, data)
-    return run_assistance(develop(doc, data, reviews, revision, options), options.assist)
+    return with_recommendations(develop(doc, data, reviews, revision, options))
 
 @app.post("/api/drawings/{doc_id}/develop")
 def develop_drawing(doc_id: str, options: DevelopmentInput):

@@ -82,7 +82,6 @@ class DevelopmentInput(Answers):
     preset_id: Literal[PRESET_ID] = PRESET_ID
     source_revision: str | None = Field(default=None, max_length=64)
     preset_revision: str | None = Field(default=None, max_length=64)
-    assist: bool = False
     material: MaterialAnswer | None = None
     variant: VariantAnswer | None = None
     blank: BlankAnswer | None = None

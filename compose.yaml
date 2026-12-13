@@ -9,6 +9,7 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4.1-mini}
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+      OPENAI_PROXY: ${OPENAI_PROXY:-}
       TECHNOAI_ALLOWED_ORIGINS: ${TECHNOAI_ALLOWED_ORIGINS:-}
     volumes:
       - runtime:/app/runtime

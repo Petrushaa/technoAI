@@ -16,7 +16,6 @@ ROOT = "/api/project"
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "DB", tmp_path / "workflow.sqlite3")
-    monkeypatch.setenv("TECHNOAI_GENAI_PROVIDER", "off")
     with TestClient(main.app, base_url="http://127.0.0.1") as session:
         yield session
 
@@ -179,8 +178,7 @@ def test_profile_import_roundtrip_and_stale_export(client):
     saved = json_ok(client.post(ROOT+"/profiles", json=config))
     key = saved["id"]
     assert json_ok(client.get(ROOT+"/profiles/"+key))["config"]==config
-    rec = develop(client, profile_id=key, conditions={"assist":True})
-    assert rec["result"]["genai"]["fallback_reason"]=="disabled"
+    rec = develop(client, profile_id=key)
     assert client.post(ROOT+"/profiles/"+key+"?version=1", json={**config,"equipment":[{"name":"bad"}]}).status_code==422
     assert json_ok(client.get(ROOT+"/profiles/"+key))["profile"]["version"]==1
     assert json_ok(client.post(ROOT+"/profiles/"+key+"?version=1",json={**config,"name":"Обновлён"}))["version"]==2
@@ -188,13 +186,3 @@ def test_profile_import_roundtrip_and_stale_export(client):
     rerun=preview(client,rec)
     assert rerun["result"]["preset"]["version"]==2
     assert apply(client,rec,rerun).status_code==200
-
-
-def test_unapproved_model_does_not_send_project(client, monkeypatch):
-    from backend import model_provider
-    monkeypatch.setenv("TECHNOAI_GENAI_PROVIDER","gigachat")
-    monkeypatch.setenv("TECHNOAI_GIGACHAT_KEY","dGVzdA==")
-    monkeypatch.setattr(model_provider,"post_json",lambda *a, **k: pytest.fail("Запрос к провайдеру запрещён"))
-    result=develop(client,conditions={"assist":True})["result"]
-    assert result["genai"]["fallback_reason"]=="external_project_blocked"
-    assert result["genai"]["requests"]==0 and len(result["operations"])==8

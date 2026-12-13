@@ -11,8 +11,8 @@ from pydantic import Field, ValidationError
 from uuid import uuid4
 
 from . import project_store as store
-from .assistant import run_assistance
 from .export import cursor, turning_evidence_rows, xlsx
+from .recommendations import with_recommendations
 from .orchestrator import CHECK, NEED, develop, preset_revision
 from .production import Answers, DevelopmentInput, PRESET_ID
 from .profiles import Criteria, ProfileInput, builtin_profiles, configured, export_profile, profile_data, write_json
@@ -136,7 +136,7 @@ def current_source(doc, data, profile):
     return sha256(f"{main.doc_fingerprint(doc,data)}:{RESOURCE_POLICY}".encode()).hexdigest()
 
 
-def render(doc, data, profile, config, *, assist=False):
+def render(doc, data, profile, config):
     started = perf_counter()
     answers = deepcopy(config["answers"])
     if "batch" not in answers and profile.get("batch") is not None:
@@ -165,8 +165,7 @@ def render(doc, data, profile, config, *, assist=False):
             op["invalidated"] = config["invalidated"][key]
             output["questions"].append({"id": "recheck." + key, "status": CHECK, "fields": [],
                 "message": f"{op['number']} · {op['invalidated']} Проверьте связанные расчёты и выбор ресурсов."})
-    run_assistance(output, assist and args.assist)
-    # A model suggestion is shown beside the route. It does not silently rebind calculated inputs.
+    with_recommendations(output)
     output["profile_limits"] = profile.get("limits", [])
     output["summary"]["questions"] = len(output["questions"])
     output["metrics"] = {"elapsed_ms": round(1000 * (perf_counter() - started), 1),
@@ -227,7 +226,7 @@ def start_project(options, ref, doc, data):
               "requirements": options.requirements, "answers": options.conditions.model_dump(exclude_unset=True),
               "excluded": {"equipment": [], "tools": []}, "reviews": reviews,
               "assignments": {}, "invalidated": {}}
-    result = render(doc, data, profile, config, assist=True)
+    result = render(doc, data, profile, config)
     key = uuid4().hex
     rec = make_record(key, 1, config, result, "Разработка")
     store.append(main.DB, key, rec, 0, ref)
@@ -446,8 +445,7 @@ def project_workbook(record):
               ["Версия профиля", profile["version"]], ["Ревизия профиля", result["preset_revision"]],
               ["Версия проекта", record["version"]], ["Источник чертежа", result["drawing"]["file"]],
               ["Заготовка", (result["blank"] or {}).get("title")],
-              ["Требования заказа", result["order_requirements"]],
-              ["Режим модели", result["genai"]["status"]]]
+              ["Требования заказа", result["order_requirements"]]]
     route = [["№", "Операция", "Выбранный станок", "Выбранный инструмент", "Тшт", "Тпз", "Тшт-к",
               "Ограничение или статус", "Источник станка", "Источник инструмента", "Подтверждение инженера"]]
     for o in result["operations"]:

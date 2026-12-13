@@ -90,3 +90,52 @@ def test_stage_one_prefill_preserves_user_confirmation_and_invalidates_changed_p
     assert fs["blank_d"]["value"] == 55  # separate manual decision
     assert fs["blank_l"]["value"] is None
     assert client.get(url).json()["drawing_vision"] is None
+
+def test_envelope_uses_largest_outside_diameter_and_only_full_length():
+    readings = (
+        row("part_outer_diameter", 32, "Ø32"),
+        row("part_outer_diameter", 55, "Ø55"),
+        row("part_overall_length", 300, "300"),
+        row("dimension", 800, "800"),
+        row("part_outer_diameter", 80, "4 отв. Ø80"),
+        row("part_overall_length", 85, "85", confidence="uncertain"),
+    )
+    found = suggestions(data(*readings))
+    assert {k: v["value"] for k, v in found.items()} == {"blank_d": 55, "blank_l": 300}
+    assert {v["basis"] for v in found.values()} == {"part_envelope"}
+    assert not suggestions({**data(*readings), "total_pages": 2})
+    assert {k: v["value"] for k, v in suggestions(data(*readings, *round_rows)).items()} == {
+        "blank_d": 50, "blank_l": 120,
+    }
+    assert not suggestions(data(*readings, row("blank_diameter", 54, "Заготовка Ø54", confidence="uncertain")))
+
+
+def test_envelope_rectangular_and_conflicting_axial_dimensions():
+    readings = (
+        row("part_overall_width", 80, "80"),
+        row("part_overall_height", 55, "55"),
+        row("part_overall_length", 250, "250"),
+    )
+    assert {k: v["value"] for k, v in suggestions(data(*readings)).items()} == {
+        "blank_section": "80 × 55", "blank_l": 250,
+    }
+    assert "blank_l" not in suggestions(data(*readings, row("part_overall_length", 275, "275")))
+    assert "blank_section" not in suggestions(data(*readings, row("blank_diameter", 100, "Заготовка Ø100")))
+
+
+def test_prefill_stage_after_ocr_without_overwriting_manual_length(client, monkeypatch):
+    make = client.post("/api/ws/projects/upload", data={"name":"QA envelope"},
+                       files={"files": ("test.pdf", pdf(100), "application/pdf")}).json()
+    base = f"/api/ws/projects/{make['project']['id']}/parts/{make['parts'][0]['id']}"
+    url = f"{base}/steps/1"
+    result = data(row("part_outer_diameter", 55, "Ø55"), row("part_overall_length", 300, "300"))
+    monkeypatch.setattr(drawing_vision, "extract", lambda _: (result, "mock-vision"))
+    assert client.post(f"{base}/drawing-vision", json={"allow_external":True}).status_code == 200
+    fields = {f["id"]: f for f in client.get(url).json()["fields"]}
+    assert fields["blank_d"]["status"] == "agent"
+    assert fields["blank_l"]["drawing_ocr"]["basis"] == "part_envelope"
+    assert (fields["blank_d"]["value"], fields["blank_l"]["value"]) == (55, 300)
+    assert client.post(f"{url}/value", json={"field":"blank_l","value":305}).status_code == 200
+    assert client.post(f"{base}/drawing-vision", json={"allow_external":True}).status_code == 200
+    fields = {f["id"]: f for f in client.get(url).json()["fields"]}
+    assert fields["blank_l"]["value"] == 305 and not fields["blank_l"].get("drawing_ocr")

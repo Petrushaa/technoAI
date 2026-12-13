@@ -551,14 +551,16 @@ class Workspace:
         ):
             reading = found.get(fid)
             if reading:
+                envelope = reading["basis"] == "part_envelope"
+                source_label = ("Габарит детали без припуска (ИИ)" if envelope
+                                else "Размер заготовки с чертежа (ИИ, нужна сверка)")
                 f = field(fid, label, reading["value"], "мм",
-                          src(d["name"], "С чертежа (ИИ, нужна сверка)", reading["evidence"], reading["page"], d["id"]),
+                          src(d["name"], source_label, reading["evidence"], reading["page"], d["id"]),
                           status="agent", kind=kind, required=required)
-                f["drawing_ocr"] = {"evidence": reading["evidence"], "page": reading["page"]}
+                f["drawing_ocr"] = {k: reading[k] for k in ("evidence", "page", "basis")}
             else:
                 f = field(fid, label, None, "мм", None, kind=kind, required=required,
-                          reason="Распознайте чертёж ИИ. Если размер заготовки не указан явно, задайте его отдельно. "
-                                 "Размер готовой детали не подставляется.")
+                          reason="Распознайте чертёж ИИ. Если размер не прочитан уверенно, введите его вручную.")
             out.append(f)
         if facts.get("hardness"):
             out.append(field("hardness", "Твёрдость по ТТ", facts["hardness"], "", src(d["name"], "ТТ, п. 1", None, 1, d["id"]),

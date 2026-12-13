@@ -100,7 +100,11 @@ function FieldRow({f, act, onOpen, setDirty, flash}) {
         {f.was != null && f.was !== f.value && <span className="was">было {fmt(f.was)}</span>}
         {f.kind !== "machine" && f.kind !== "tool" && <Source s={f.source} onOpen={onOpen}/>}
       </div>
-      {f.drawing_ocr && <div className="reason"><b>На чертеже:</b> {f.drawing_ocr.evidence}</div>}
+      {f.drawing_ocr && <div className="reason">
+        <b>{f.drawing_ocr.basis === "part_envelope" ? "Габарит готовой детали:" : "На чертеже:"}</b> {f.drawing_ocr.evidence}
+        {f.drawing_ocr.basis === "part_envelope" && f.status !== "confirmed" &&
+          <div>Это значение без припуска. Уточните размер заготовки перед подтверждением.</div>}
+      </div>}
       {f.ai_draft && <div className="reason"><b>Обоснование ИИ:</b> {f.ai_draft.basis}</div>}
       {f.provisional && !empty && <div className="reason">Черновик: сначала проверьте исходные данные.</div>}
       {f.plant_issue && <div className="reason neg">{f.plant_issue}</div>}
@@ -310,9 +314,11 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
     try {
       const r = await post(`${base}/drawing-vision`, {allow_external: true});
       await load();
-      toast(Object.keys(r.drawing_vision?.blank_dimensions || {}).length
-        ? "Найдены размеры заготовки. Сверьте их на этапе «Заготовка»."
-        : "Распознавание готово; явно указанные размеры заготовки не найдены.");
+      const sizes = Object.values(r.drawing_vision?.blank_dimensions || {});
+      toast(sizes.some(v => v.basis === "part_envelope")
+        ? "Габариты детали подставлены в «Заготовку» без припуска. Проверьте и уточните размеры."
+        : sizes.length ? "Найдены размеры заготовки. Сверьте их на этапе «Заготовка»."
+        : "Распознавание готово. Подходящие размеры прочитать не удалось.");
     } catch (e) { toast(e.message, true); }
     finally { setBusy(""); }
   };

@@ -64,19 +64,18 @@ def _candidate(row, total):
     if measured != {claimed}:
         return None
     val = " × ".join(format(x.normalize(), "f") for x in claimed) if len(claimed) == 2 else float(claimed[0])
-    return {"value": val, "page": page, "evidence": evidence[:360]}
+    return {"value": val, "page": page, "evidence": evidence[:360], "basis": "explicit_blank"}
 
 
 def suggestions(vision):
-    """No fallback from dimensions of the finished part, or from conflicting evidence."""
+    """Prefer explicit blank dimensions; use a clear part envelope only as a draft."""
     count = vision.get("pages_analyzed")
     rows = vision.get("fields")
     if type(count) is not int or not isinstance(rows, list) or not 1 <= count <= 3:
         return {}
     collected = {}
-    for row in rows[:100]:
-        if not isinstance(row, dict):
-            continue
+    rows = [row for row in rows[:100] if isinstance(row, dict)]
+    for row in rows:
         candidate = _candidate(row, count)
         if candidate is not None:
             fid = KINDS[row["kind"]]
@@ -84,4 +83,66 @@ def suggestions(vision):
     if ("blank_d" in collected and "blank_section" in collected
             or any(len(entries) != 1 for entries in collected.values())):
         return {}
-    return {f: next(iter(entries.values())) for f, entries in collected.items()}
+    explicit = {f: next(iter(entries.values())) for f, entries in collected.items()}
+    if vision.get("total_pages", count) != count:
+        return explicit
+    fallback = _envelope(rows, count)
+    if "blank_section" in explicit:
+        fallback.pop("blank_d", None)
+    if "blank_d" in explicit:
+        fallback.pop("blank_section", None)
+    # A visible but uncertain/invalid stock annotation is a review case, not an invitation to guess.
+    if any(isinstance(row.get("kind"), str) and row["kind"] in KINDS
+           and _candidate(row, count) is None for row in rows):
+        return explicit
+    return {**fallback, **explicit}
+
+
+PART_KINDS = ("part_outer_diameter", "part_overall_length", "part_overall_width", "part_overall_height")
+_SINGLE = re.compile(r"\s*[:=]?\s*(?:[ø⌀∅φф]\s*)?" + _NUMBER + _UNIT
+                     + r"(?:[a-zа-я]\d{1,2})?\s*(?:±\s*\d+(?:[.,]\d+)?)?\s*")
+_DIAMETER_MARK = re.compile(r"^\s*[ø⌀∅φф]\s*")
+
+
+def _envelope(rows, count):
+    """Use only model-identified exterior/overall callouts with legible printed values."""
+    candidates = {}
+    for row in rows:
+        kind = row.get("kind")
+        if (kind not in PART_KINDS or row.get("confidence") != "clear"
+                or type(row.get("page")) is not int or not 1 <= row["page"] <= count):
+            continue
+        evidence, raw, unit = (row.get(k) for k in ("evidence", "value", "unit"))
+        if not all(isinstance(v, str) for v in (evidence, raw, unit)) or unit.strip().casefold() not in {"мм", "mm"}:
+            continue
+        evidence = evidence.strip().casefold()
+        measured = _SINGLE.fullmatch(evidence)
+        claimed = _SINGLE.fullmatch(raw.strip().casefold())
+        diameter = kind == "part_outer_diameter"
+        if not measured or not claimed or diameter != bool(_DIAMETER_MARK.match(evidence)):
+            continue
+        value = _number(measured[1])
+        if value is None or value != _number(claimed[1]):
+            continue
+        candidates.setdefault(kind, {})[value] = {
+            "value": float(value), "page": row["page"], "evidence": row["evidence"][:360],
+            "basis": "part_envelope",
+        }
+
+    def unambiguous(kind):
+        options = candidates.get(kind, {})
+        return next(iter(options.values())) if len(options) == 1 else None
+
+    length = unambiguous("part_overall_length")
+    width, height = (unambiguous(k) for k in ("part_overall_width", "part_overall_height"))
+    diameters = candidates.get("part_outer_diameter", {})
+    result = {"blank_l": length} if length else {}
+    if diameters and not (width or height):
+        result["blank_d"] = diameters[max(diameters)]
+    elif width and height and not diameters and width["page"] == height["page"]:
+        result["blank_section"] = {
+            "value": " × ".join(format(Decimal(str(f["value"])).normalize(), "f") for f in (width, height)),
+            "page": width["page"], "evidence": f'{width["evidence"]} / {height["evidence"]}',
+            "basis": "part_envelope",
+        }
+    return result

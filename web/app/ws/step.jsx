@@ -3,6 +3,7 @@ import {useEffect, useRef, useState} from "react";
 import {reviewTarget, focusReviewField} from "./review-links.mjs";
 import {aiAction} from "./ai-action.mjs";
 import {readNumberEntry} from "./number-entry.mjs";
+import {confirmationDestination} from "./stage-navigation.mjs";
 import {fieldDisplayStatus, routeDisplayText} from "./review-display.mjs";
 import StepQuestion from "./step-question";
 import Icon, {Status} from "./icons";
@@ -367,7 +368,7 @@ export function Stepper({steps, n, onGo, label = "Этапы детали"}) {
   </ol>;
 }
 
-export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOpenSource, onEquipment, onCatalogFiles, refreshOverview, setDirty, hasDirty, trackSave, toast}) {
+export default function StepView({pid, part, n, focus, parts, onPart, onGo, captureAdvance, onOpenSource, onEquipment, onCatalogFiles, refreshOverview, setDirty, hasDirty, trackSave, toast}) {
   const base = `/api/ws/projects/${pid}/parts/${part}`;
   const [view, setView] = useState(null);
   const [busy, setBusy] = useState("");
@@ -411,6 +412,12 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
     }),
     skip: field => trackSave(() => run("skip", () => post(`${base}/steps/${n}/skip`, {field, reason: ""}))),
     accept: field => trackSave(() => run("accept", () => post(`${base}/steps/${n}/accept`, {field}))),
+  };
+  const confirmAndAdvance = async () => {
+    const advance = captureAdvance();
+    const result = await act.confirm(null);
+    const destination = confirmationDestination(n, result);
+    if (destination !== null && !hasDirty()) advance(destination);
   };
   if (err) return <div className="page"><p className="err">{err}</p></div>;
   if (!view) return <div className="page"><p className="was">Загружаю шаг…</p></div>;
@@ -484,7 +491,7 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
   let primary = null;
   if (s.state === "new") primary = {label: STEP_VERB[n], do: compute, icon: "play"};
   else if (s.state === "recheck" && n < 7) primary = {label: "Пересчитать этап", do: compute, icon: "refresh"};
-  else if (s.state !== "confirmed" && !noOps) primary = {label: hasBlockers ? "Сверить готовые поля" : "Подтвердить этап", do: () => act.confirm(null), icon: "check"};
+  else if (s.state !== "confirmed" && !noOps) primary = {label: hasBlockers ? "Сверить готовые поля" : "Подтвердить этап", do: confirmAndAdvance, icon: "check"};
 
   const what = noOps && s.state !== "new" ? "Нет операций для сверки. Добавьте операции на этапе 2."
     : s.state === "new" ? STEP_HINT[n]

@@ -238,6 +238,14 @@ export default function Page() {
       case "step": return <StepView key={[pid, view.part, view.n].join(":")} pid={pid} part={view.part} n={view.n} focus={focus} setDirty={setDirty} hasDirty={hasDirty} trackSave={trackSave} toast={toast}
         parts={ov.parts} onPart={openPart}
         onGo={(n, field) => n === "release" ? go({type: "release"}) : openStep(view.part, n, field)}
+        captureAdvance={() => {
+          const from = transitionId.current;
+          return n => {
+            // A navigation requested while confirmation was pending takes priority.
+            if (from !== transitionId.current) return;
+            return n === "release" ? go({type: "release"}) : openStep(view.part, n);
+          };
+        }}
         onOpenSource={openSource} onEquipment={() => go({type: "machines"})}
         onCatalogFiles={() => go({type: "files"})} refreshOverview={() => refresh()}/>;
       case "stock": return <StockView toast={toast} onChanged={() => refresh()}/>;

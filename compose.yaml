@@ -11,7 +11,6 @@ services:
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
       OPENAI_PROXY: ${OPENAI_PROXY:-}
       TECHNOAI_ALLOWED_ORIGINS: ${TECHNOAI_ALLOWED_ORIGINS:-}
-      TECHNOAI_PROJECT_DELETE_KEY: ${TECHNOAI_PROJECT_DELETE_KEY:-}
     volumes:
       - runtime:/app/runtime
       - type: bind

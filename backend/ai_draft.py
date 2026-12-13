@@ -16,6 +16,8 @@ TASKS = {
 }
 
 def eligible(step, f):
+    if step == 7 and f.get("id", "").endswith(":instruction") and f.get("ai_draft") and f.get("recheck"):
+        return True
     if not (f.get("op") and f.get("editable", True) and f.get("value") in (None, "")
             and f.get("status") == "empty"):
         return False

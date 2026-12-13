@@ -1,4 +1,5 @@
 """Opt-in drawing OCR. Results are unconfirmed readings with supporting excerpts."""
+import re
 from base64 import b64encode
 from contextlib import closing
 from hashlib import sha256
@@ -70,6 +71,14 @@ def _image_url(img):
     return "data:image/jpeg;base64," + b64encode(buf.getvalue()).decode("ascii")
 
 
+def unreadable_pdf_text(text):
+    tokens = [c for c in text if not c.isspace()]
+    symbols = [c for c in tokens if c in "™¢¤¦§«»ŸœŒŠš" or c == "\ufffd"
+               or (ord(c) < 32 or 0xE000 <= ord(c) <= 0xF8FF)]
+    # Only detect strong evidence of a broken text layer; engineering glyphs stay intact.
+    return len(symbols) >= 3 and len(symbols) * 5 >= len(tokens)
+
+
 def _pages(data):
     try:
         import pypdfium2 as pdfium
@@ -90,7 +99,7 @@ def _pages(data):
                         text = layer.get_text_bounded()[:MAX_TEXT]
                     with closing(page.render(scale=min(3, MAX_SIDE / max(width, height)))) as bitmap:
                         image = _image_url(bitmap.to_pil())
-                    out.append((text, image))
+                    out.append(("" if unreadable_pdf_text(text) else text, image))
     except (pdfium.PdfiumError, OverflowError) as exc:
         raise ValueError("Не удалось открыть PDF: файл повреждён или защищён паролем.") from exc
     if not out:
@@ -114,6 +123,11 @@ def _result(data, analyzed, total, digest):
         if row["kind"] not in KINDS or row["confidence"] not in ("clear", "uncertain"):
             continue
         row = {k: row[k].strip()[:360] if k != "page" else page for k in FIELD_TYPES}
+        if row["unit"] and re.search(r"(?<![A-Za-zА-Яа-я])" + re.escape(row["unit"]) + r"$",
+                                      row["value"], re.I):
+            row["unit"] = ""  # keep the literal callout intact
+        if unreadable_pdf_text(row["evidence"]):
+            row.update(evidence="Текстовая цитата не читается. Проверьте изображение листа.", confidence="uncertain")
         key = (page, row["kind"], row["label"], row["value"], row["unit"])
         if not row["value"] or not row["evidence"] or key in seen:
             continue

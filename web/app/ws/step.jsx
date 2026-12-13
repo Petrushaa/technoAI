@@ -26,6 +26,19 @@ function AiConsent({action, onCancel, onRun}) {
   </dialog>;
 }
 
+function ocrDisplay(f) {
+  const value = String(f.value);
+  const unit = String(f.unit || "");
+  const unitAlreadyThere = unit && (value.toLowerCase() === unit.toLowerCase() ||
+    value.toLowerCase().endsWith(" " + unit.toLowerCase()));
+  const evidence = String(f.evidence || "");
+  const noise = evidence.match(/[™¢¤¦§«»ŸœŒŠš\uFFFD]/g)?.length || 0;
+  const unreadable = noise >= 3 && noise * 5 >= evidence.replace(/\s/g, "").length;
+  return {value: unit && !unitAlreadyThere ? value + " " + unit : value,
+    evidence: unreadable ? "Текстовая цитата не читается. Проверьте изображение листа." : evidence,
+    confidence: unreadable ? "uncertain" : f.confidence};
+}
+
 function Source({s, onOpen}) {
   if (!s || !(s.file || s.section)) return null;
   const text = [s.file, s.page && "лист " + s.page, s.section].filter(Boolean).join(" · ");
@@ -171,7 +184,7 @@ function FieldRow({f, act, onOpen, setDirty, flash}) {
         {canConfirm && <button className="btn small ok" type="button" onClick={() => act.confirm([f.id])}>
           <Icon name="check"/>Подтвердить</button>}
         {empty && f.required && f.status !== "skipped" && <button className="btn small ghost" type="button"
-          onClick={() => act.skip(f.id)}>Оставить пустым</button>}
+          onClick={() => act.skip(f.id)}>Оставить без данных</button>}
       </div>}
     </>}
     </div>
@@ -189,13 +202,13 @@ function OpsEditor({ops, onSave, setDirty}) {
   useEffect(() => setList(ops), [JSON.stringify(ops)]);
   const dirty = JSON.stringify(list) !== JSON.stringify(ops);
   useEffect(() => { setDirty("ops", dirty); return () => setDirty("ops", false); }, [dirty]);
-  const upd = (i, k, v) => setList(l => l.map((o, j) => j === i ? {...o, [k]: v} : o));
-  const move = (from, to) => setList(l => {
+  const upd = (i, k, v) => !busy && setList(l => l.map((o, j) => j === i ? {...o, [k]: v} : o));
+  const move = (from, to) => !busy && setList(l => {
     if (from === to || to < 0 || to >= l.length) return l;
     const n = [...l]; const [x] = n.splice(from, 1); n.splice(to, 0, x); return renumber(n);
   });
   const start = (e, i) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || busy) return;
     e.preventDefault();
     try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
     const rows = [...listRef.current.children].map(r => r.getBoundingClientRect());
@@ -248,13 +261,13 @@ function OpsEditor({ops, onSave, setDirty}) {
           <button role="menuitem" type="button" disabled={i === list.length - 1} onClick={() => place(i, i + 1)}>Ниже на одну</button>
           <button role="menuitem" type="button" disabled={i === list.length - 1} onClick={() => place(i, list.length - 1)}>В конец</button>
         </div>}
-        <input className="inp num" aria-label="Номер операции" value={o.number} onChange={e => upd(i, "number", e.target.value)}/>
-        <input className="inp text" aria-label="Наименование операции" value={o.title} onChange={e => upd(i, "title", e.target.value)}/>
-        <button className="btn small danger" type="button" title="Удалить" aria-label={"Удалить операцию " + o.number} onClick={() => setList(l => renumber(l.filter((_, j) => j !== i)))}><Icon name="trash"/></button>
+        <input className="inp num" aria-label="Номер операции" disabled={busy} value={o.number} onChange={e => upd(i, "number", e.target.value)}/>
+        <input className="inp text" aria-label="Наименование операции" disabled={busy} value={o.title} onChange={e => upd(i, "title", e.target.value)}/>
+        <button className="btn small danger" type="button" title="Удалить" aria-label={"Удалить операцию " + o.number} disabled={busy} onClick={() => setList(l => renumber(l.filter((_, j) => j !== i)))}><Icon name="trash"/></button>
       </li>)}
     </ol>
     <div className="ops-foot">
-      <button className="btn" type="button" onClick={() => setList(l => renumber([...l, {id: "op" + Date.now().toString(36), number: "", title: "Новая операция", origin: "user"}]))}>
+      <button className="btn" type="button" disabled={busy} onClick={() => setList(l => renumber([...l, {id: "op" + Date.now().toString(36), number: "", title: "Новая операция", origin: "user"}]))}>
         <Icon name="plus"/>Добавить операцию</button>
       <button className="btn primary" type="button" disabled={!dirty || busy} onClick={async () => { setBusy(true); try { await onSave(list); } finally { setBusy(false); } }}>
         Сохранить маршрут</button>
@@ -371,16 +384,16 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
       const result = await run("save", () => post(`${base}/steps/${n}/value`, {field, value}));
       if (result) committed?.(result);
     }),
-    confirm: fields => run("confirm", () => post(`${base}/steps/${n}/confirm`, {fields})),
-    skip: field => run("skip", () => post(`${base}/steps/${n}/skip`, {field, reason: ""})),
-    accept: field => run("accept", () => post(`${base}/steps/${n}/accept`, {field})),
+    confirm: fields => trackSave(() => run("confirm", () => post(`${base}/steps/${n}/confirm`, {fields}))),
+    skip: field => trackSave(() => run("skip", () => post(`${base}/steps/${n}/skip`, {field, reason: ""}))),
+    accept: field => trackSave(() => run("accept", () => post(`${base}/steps/${n}/accept`, {field}))),
   };
   if (err) return <div className="page"><p className="err">{err}</p></div>;
   if (!view) return <div className="page"><p className="was">Загружаю шаг…</p></div>;
   const stale = view.step.n !== n;
 
   const s = view.step;
-  const compute = () => run("compute", () => post(`${base}/steps/${n}/compute`));
+  const compute = () => trackSave(() => run("compute", () => post(`${base}/steps/${n}/compute`)));
   const requestStageAi = () => {
     if (n === 8 && !view.fields.some(f => f.context_only && f.value)) {
       const first = view.fields.find(f => f.context_only);
@@ -441,13 +454,17 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
     .filter(f => "n_actual" in f && f.n_actual == null)
     .map(f => ({op: f.op, step: 6, field: f.id, text: "Укажите фактические обороты"}))
     : n === 7 ? view.fields.flatMap(f => (f.blocker_targets || []).map(x => ({...x, op: f.op}))) : [];
+  const noOps = (n === 7 || n === 8) && !view.operations.length;
+  const hasBlockers = blocked.length > 0 || s.state === "questions" ||
+    view.fields.some(f => f.provisional || (f.required && f.value == null));
   let primary = null;
   if (s.state === "new") primary = {label: STEP_VERB[n], do: compute, icon: "play"};
-  else if (s.state === "recheck") primary = {label: "Пересчитать и сверить заново", do: compute, icon: "refresh"};
-  else if (s.state !== "confirmed") primary = {label: "Подтвердить этап", do: () => act.confirm(null), icon: "check"};
+  else if (s.state === "recheck" && n < 7) primary = {label: "Пересчитать этап", do: compute, icon: "refresh"};
+  else if (s.state !== "confirmed" && !noOps) primary = {label: hasBlockers ? "Сверить готовые поля" : "Подтвердить этап", do: () => act.confirm(null), icon: "check"};
 
-  const what = s.state === "new" ? STEP_HINT[n]
-    : s.state === "questions" ? `Заполните пустые обязательные поля (${s.questions}) или отметьте «Оставить пустым». Подтверждение отметит только значения, готовые к сверке.`
+  const what = noOps && s.state !== "new" ? "Нет операций для сверки. Добавьте операции на этапе 2."
+    : s.state === "new" ? STEP_HINT[n]
+    : s.state === "questions" ? `Заполните пустые обязательные поля (${s.questions}) или оставьте без данных. Обязательные поля без данных не дают закрыть этап.`
     : s.state === "computed" ? "Проверьте значения в центре. Кнопка подтвердит только поля без блокировок."
     : s.state === "recheck" ? (s.why || "Данные изменились после сверки.") + " Пересчитайте этап и подтвердите заново."
     : n < 8 ? "Этап сверен. Переходите к следующему кнопкой «Далее»." : "Этап сверен. Статус всей детали и Тшт/Тпз смотри в сводной.";
@@ -530,14 +547,17 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
           <h3>Чертёж: распознано ИИ, нужна сверка</h3>
           <p>Листов обработано: {view.drawing_vision.pages_analyzed} из {view.drawing_vision.total_pages}. Не используйте непроверенные размеры для производства.</p>
           {(view.drawing_vision.warnings || []).map((w, i) => <p className="reason" key={i}>{w}</p>)}
-          <dl>{(view.drawing_vision.fields || []).map((f, i) => <div key={i}>
-            <dt>{f.label}</dt>
-            <dd>{String(f.value)} {f.unit || ""}<br/>
-              <Source s={{file: view.part.file, page: f.page, file_id: part, excerpt: f.evidence}} onOpen={onOpenSource}/>
-              {f.evidence && <span className="reason"> {f.evidence}</span>}
-              {f.confidence && <span className="reason"> · {({clear: "читается", uncertain: "сомнительно"})[f.confidence] || f.confidence}</span>}
-            </dd>
-          </div>)}</dl>
+          <dl>{(view.drawing_vision.fields || []).map((f, i) => {
+            const row = ocrDisplay(f);
+            return <div key={i}>
+              <dt>{f.label}</dt>
+              <dd>{row.value}<br/>
+                <Source s={{file: view.part.file, page: f.page, file_id: part, excerpt: row.evidence}} onOpen={onOpenSource}/>
+                {row.evidence && <span className="reason"> {row.evidence}</span>}
+                {row.confidence && <span className="reason"> · {({clear: "читается", uncertain: "сомнительно"})[row.confidence] || row.confidence}</span>}
+              </dd>
+            </div>;
+          })}</dl>
         </section>}
         {s.state === "new" ? <section className="card blank-state">
           <span className="big-ico"><Icon name={STEP_ICON(n)}/></span>
@@ -547,7 +567,11 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
             {busy === "compute" ? <span className="spin" aria-hidden="true"/> : <Icon name="play"/>}{STEP_VERB[n]}</button>
         </section> : <>
           {n === 2 && <OpsEditor ops={view.operations} setDirty={setDirty}
-            onSave={list => run("ops", () => put(`${base}/operations`, {operations: list}))}/>}
+            onSave={list => trackSave(async () => {
+              const result = await run("ops", () => put(`${base}/operations`, {operations: list}));
+              if (result) setDirty("ops", false);
+              return result;
+            })}/>}
           {groups.map(key => {
             const op = opInfo[key];
             const list = byOp.get(key);
@@ -566,10 +590,11 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
           <Status s={s}/>
           {n === 3 && <div>
             {view.equipment_count === 0 && <p className="reason">В проекте нет станков. Добавьте PDF каталога или внесите оборудование вручную.</p>}
-            <button type="button" className="btn wide" onClick={onCatalogFiles}><Icon name="up"/>Загрузить каталог оборудования</button>
+            <button type="button" className="btn wide" onClick={onCatalogFiles}><Icon name="up"/>Открыть загрузку каталога</button>
             <button type="button" className="btn wide" onClick={onEquipment}><Icon name="machine"/>Открыть оборудование</button>
           </div>}
           <p>{what}</p>
+          {noOps && s.state !== "new" && <button type="button" className="btn wide" onClick={() => onGo(2)}>К операциям маршрута</button>}
           {s.state !== "new" && s.state !== "confirmed" && <ul className="tally">
             {empty > 0 && <li className="q"><b>{empty}</b> пустых обязательных полей</li>}
             {pending > 0 && <li><b>{pending}</b> значений ждут сверки</li>}
@@ -583,7 +608,7 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
           </ul>}
           {primary && s.state !== "new" && <button className="btn primary big wide" type="button" disabled={!!busy} onClick={primary.do}>
             {busy && busy !== "save" && busy !== "agent" ? <span className="spin" aria-hidden="true"/> : <Icon name={primary.icon}/>}{primary.label}</button>}
-          {s.state !== "new" && <button className="btn wide" type="button" disabled={!!busy} onClick={compute}><Icon name="refresh"/>Пересчитать этап</button>}
+          {s.state !== "new" && primary?.do !== compute && <button className="btn wide" type="button" disabled={!!busy} onClick={compute}><Icon name="refresh"/>Пересчитать этап</button>}
         </section>
         {s.state !== "new" && <section className="card ai-card">
           <div className="todo-h"><Icon name="agent"/><h3>{n === 8 ? "Нормы из источника" : "ChatGPT"}</h3></div>

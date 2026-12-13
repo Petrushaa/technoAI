@@ -335,6 +335,9 @@ def ask_question(pid: str, part: str, n: int, body: StageQuestion):
     n = step_no(n)
     view = guard(lambda: ws().step_view(pid, part, n))
     context = {"stage": n, "title": view["step"]["title"]}
+    glossary = openai_agent.stage_glossary(question, n)
+    if glossary is not None:
+        return {"answer": glossary, "model": "Справка TechnoAI"}
     if body.include_fields:
         def entry(f):
             value = f["value"]

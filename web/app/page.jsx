@@ -156,7 +156,7 @@ export default function Page() {
     saveDeleteKey(o);
     setProjects(await get("/api/ws/projects"));
     await openProject(o.project.id);
-    toast("Проект создан. Нажмите «Посчитать все детали».");
+    toast("Проект создан. Нажмите «Рассчитать черновики по всем деталям».");
   };
   const createFromFiles = async (name, files) => {
     const o = await upload("/api/ws/projects/upload", files, {name});
@@ -164,7 +164,7 @@ export default function Page() {
     setProjects(await get("/api/ws/projects"));
     await openProject(o.project.id);
     const refused = o.upload.refused.map(x => `${x.name}: ${x.why}`).join(" ");
-    toast(o.parts.length ? `Распознано деталей: ${o.parts.length}. Нажмите «Посчитать все детали».${refused ? " Не взяты: " + refused : ""}`
+    toast(o.parts.length ? `Распознано деталей: ${o.parts.length}. Нажмите «Рассчитать черновики по всем деталям».${refused ? " Не взяты: " + refused : ""}`
       : "Чертежей среди файлов не нашлось. Добавьте PDF в разделе «Файлы проекта». " + refused, !o.parts.length || !!refused);
     if (!o.parts.length) setView({type: "files"});
   };
@@ -200,7 +200,7 @@ export default function Page() {
   const commands = useMemo(() => {
     if (!ov) return [];
     const c = [
-      {label: "Посчитать все детали", icon: "play", do: runAll},
+      {label: "Рассчитать черновики по всем деталям", icon: "play", do: runAll},
       {label: "Обзор проекта", icon: "home", do: () => go({type: "overview"})},
       {label: "Вопросы по проекту", icon: "warn", do: () => go({type: "problems"})},
       {label: "Техническое задание и параметры", icon: "task", do: () => go({type: "task"})},
@@ -234,7 +234,7 @@ export default function Page() {
       case "overview": return <Overview ov={ov} running={running} onRunAll={runAll} onOpenPart={openPart} onOpenStep={openStep}
         onProblems={() => go({type: "problems"})} onGo={type => go({type})}/>;
       case "problems": return <ProblemsView ov={ov} onOpenStep={openStep} onTask={() => go({type: "task"})}/>;
-      case "step": return <StepView key={view.part} pid={pid} part={view.part} n={view.n} focus={focus} setDirty={setDirty} trackSave={trackSave} toast={toast}
+      case "step": return <StepView key={[pid, view.part, view.n].join(":")} pid={pid} part={view.part} n={view.n} focus={focus} setDirty={setDirty} trackSave={trackSave} toast={toast}
         parts={ov.parts} onPart={openPart}
         onGo={(n, field) => n === "release" ? go({type: "release"}) : openStep(view.part, n, field)}
         onOpenSource={openSource} onEquipment={() => go({type: "machines"})}
@@ -257,7 +257,7 @@ export default function Page() {
         <button type="button" className="pswitch" onClick={leaveProject} title="Все проекты">
           <span className="lbl"><small>Проект</small>{ov.project.name}</span><Icon name="menu"/></button>
         <button className="btn run" type="button" disabled={running || !ov.parts.length} onClick={runAll}>
-          {running ? <span className="spin" aria-hidden="true"/> : <Icon name="play"/>}{running ? "Считаю…" : "Посчитать все детали"}</button>
+          {running ? <span className="spin" aria-hidden="true"/> : <Icon name="play"/>}{running ? "Считаю…" : "Рассчитать черновики по всем деталям"}</button>
       </div>
       <nav className="side-nav">
         {nav("overview", "home", "Обзор проекта")}

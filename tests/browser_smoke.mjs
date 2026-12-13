@@ -58,16 +58,16 @@ try{
   // Новый проект из комплекта: 4 детали, автопроход, шаги, склад и оборудование.
   await eventually(()=>visible("Открыть комплект задания"));
   await clickRole("Открыть комплект задания");
-  await eventually(()=>visible("Посчитать все детали"));
+  await eventually(()=>visible("Рассчитать черновики по всем деталям"));
   for(const part of ["Вал 1","Вал 2","Корпус 1","Корпус 2"]) if(!(await visible(part)))throw new Error("Part missing: "+part);
-  await clickRole("Посчитать все детали");
-  await eventually(()=>visible("Пересчитать все"),60000);
+  await clickRole("Рассчитать черновики по всем деталям");
+  await eventually(()=>visible("Пересчитать черновики"),60000);
   await eventually(()=>runJS("document.querySelectorAll('.stages .stepper li').length===8&&document.querySelectorAll('.stage-parts .sp-row').length===4"));
   await clickText(".partnav .lbl","Вал 1");
   await eventually(()=>runJS("document.querySelectorAll('.stepper li').length===8"));
   await runJS("[...document.querySelectorAll('.stepper button')].find(b=>b.textContent.includes('Оборудование')).click()");
   await eventually(()=>visible("Почему выбрала программа"));
-  if(!(await visible("Подтвердить этап")))throw new Error("Primary step button not shown");
+  if(!(await visible("Подтвердить этап"))&&!(await visible("Сверить готовые поля")))throw new Error("Primary step button not shown");
   if(!(await runJS("document.querySelector('.stepper li.cur')?.textContent.includes('Этап 3')")))throw new Error("Current stage not marked");
   await checkLayout(1440,900,"step");
   await runJS("[...document.querySelectorAll('.stepper button')].find(b=>b.textContent.includes('Этап 2')).click()");

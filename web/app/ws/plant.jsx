@@ -124,7 +124,7 @@ export function StockView({toast, onChanged}) {
       <button className="btn" type="button" onClick={() => setAsk({text: "Вернуть общий склад как в файле? Все правки, добавленные и удалённые позиции будут отменены.", yes: "Вернуть как в файле",
         go: async () => { await post("/api/plant/stock/reset"); toast("Склад возвращён к файлу."); changed(); }})}>Вернуть всё как в файле</button>
       <input ref={fileRef} type="file" accept=".xlsx" hidden onChange={selectFile}/>
-      <button className="btn" type="button" disabled={busy || loading} onClick={() => fileRef.current?.click()}>{busy ? "Загрузка…" : "Загрузить склад XLSX"}</button>
+      <button className="btn" type="button" disabled={busy || loading} onClick={() => fileRef.current?.click()}>{busy ? "Загрузка…" : "Заменить общий склад из XLSX"}</button>
       <button className="btn primary" type="button" onClick={() => setAdding(true)}><Icon name="plus"/>Добавить позицию</button>
     </div>
     <div className="chips" role="group" aria-label="Вид инструмента">

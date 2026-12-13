@@ -59,7 +59,7 @@ export function StartView({projects, onCreate, onCreateFromFiles, onOpen, onArch
   const pdfs = files.filter(f => /\.pdf$/i.test(f.name)).length;
   return <div className="start">
     <section className="card start-head">
-      <div className="wh-title"><h2>Новый проект</h2><p>Загрузите файлы заказа. Программа сама разберёт, что есть что, и посчитает восемь этапов по каждой детали.</p></div>
+      <div className="wh-title"><h2>Новый проект</h2><p>Загрузите файлы заказа. Программа определит тип файлов и подготовит черновики восьми этапов. Нормы требуют сверки технологом.</p></div>
       <div className="start-create">
         <label className="sr" htmlFor="pname">Название проекта</label>
         <input id="pname" className="inp" value={name} onChange={e => setName(e.target.value)}/>
@@ -150,7 +150,7 @@ export function FilesView({ov, onChanged, onOpen, toast}) {
       const r = await upload(`/api/ws/projects/${pid}/files`, files);
       setData(r); onChanged();
       if (r.refused.length) toast(r.refused.map(x => `${x.name}: ${x.why}`).join(" "), true);
-      else toast(`Загружено файлов: ${r.saved.length}. Новые детали появились слева — нажмите «Посчитать все детали».`);
+      else toast(`Загружено файлов: ${r.saved.length}. Новые детали появились слева — нажмите «Рассчитать черновики по всем деталям».`);
     } catch (e) { toast(e.message, true); } finally { setBusy(false); }
   };
   const remove = f => setAsk({
@@ -218,7 +218,7 @@ export function Overview({ov, onOpenPart, onOpenStep, onRunAll, running, onProbl
           <span>этапов сверено по {ov.parts.length} {plural(ov.parts.length, "детали", "деталям", "деталям")}</span>
         </div>
         <button className="btn light big" type="button" disabled={running || !ov.parts.length} onClick={onRunAll}>
-          {running ? <span className="spin" aria-hidden="true"/> : <Icon name={started ? "refresh" : "play"}/>}{started ? "Пересчитать все" : "Посчитать все детали"}</button>
+          {running ? <span className="spin" aria-hidden="true"/> : <Icon name={started ? "refresh" : "play"}/>}{started ? "Пересчитать черновики" : "Рассчитать черновики по всем деталям"}</button>
       </section>
     </div>
 

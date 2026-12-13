@@ -505,6 +505,10 @@ class Workspace:
                     else:
                         keep.pop("drawing_ocr", None)
                         keep["source"] = prev.get("source")
+                if n == 7:
+                    issue = self.route_instruction_issue(st, keep)
+                    if issue:
+                        keep.update(status="edited", provisional=True, recheck=issue)
                 merged[f["id"]] = keep
             else:
                 if prev and prev["status"] == "confirmed" and f.get("derived") and prev["value"] == f["value"] \
@@ -639,6 +643,8 @@ class Workspace:
             if not m.get("available") or not m.get("quantity"):
                 continue
             text = f'{m.get("name", "")} {m.get("group", "")}'.lower()
+            if op_id == "blank" and ptype == "shaft" and re.search(r"гильотин|плазм|лазер|гидроабразив", text):
+                continue  # Листовые способы не являются кандидатами для отрезки круглого проката.
             if facts.get("mass_kg") and m.get("max_mass_kg") is not None and facts["mass_kg"] > m["max_mass_kg"]:
                 continue
             # A table dimension is not a turning envelope. Compare only documented like-for-like limits.
@@ -814,6 +820,33 @@ class Workspace:
         return out
 
     # Шаг 7 — окончательный маршрут
+    def route_signature(self, st, op):
+        fields = [(3, "choice"), (4, "surface"), (4, "z"), (5, "choice")]
+        fields += [(6, k) for k in ("d", "l", "i", "t", "s", "v", "n")]
+        speed = st["steps"].get("6", {}).get("fields", {}).get(f"{op}:n", {})
+        payload = [self.value(st, n, f"{op}:{key}") for n, key in fields] + [speed.get("n_used_source")]
+        return sha256(json.dumps(payload, ensure_ascii=False).encode()).hexdigest()
+
+    def route_instruction_issue(self, st, f):
+        if not (f.get("id", "").endswith(":instruction") and isinstance(f.get("value"), str)):
+            return None
+        op = f["op"]
+        val = f["value"]
+        rpm = num(self.value(st, 6, f"{op}:n"))
+        mentions = re.findall(r"(?<!\w)(?:n\s*[:=]?\s*(\d+(?:[.,]\d+)?)(?![\w.,])|"
+                              r"(\d+(?:[.,]\d+)?)\s*об\s*/\s*мин\b)", val, re.I)
+        if rpm is not None and any(not math.isclose(num(a or b), rpm, abs_tol=.01) for a,b in mentions):
+            return "В описании указаны другие обороты. Уберите число или приведите описание в соответствие с этапом 6."
+        for key, label in (("t", "глубина"), ("s", "подача"), ("v", "скорость")):
+            actual = num(self.value(st, 6, f"{op}:{key}"))
+            values = re.findall(rf"(?<!\w){key}\s*[:=]\s*(\d+(?:[.,]\d+)?)", val, re.I)
+            if actual is not None and any(not math.isclose(num(value), actual, abs_tol=.001) for value in values):
+                return f"В описании указано другое значение ({label}). Сверьте описание с этапом 6."
+        draft = f.get("ai_draft")
+        if draft and draft.get("route_sig") != self.route_signature(st, op):
+            return "Исходные данные описания не сверены с текущим маршрутом. Обновите текст или запросите описание заново."
+        return None
+
     def _step7(self, pid, part, d, data, facts, ptype, params, st):
         out = []
         machines = {m["key"]: m for m in self.plant.all("machine")}
@@ -898,8 +931,10 @@ class Workspace:
                 st["steps"].get("6", {}).get("fields", {}).get(f"{o}:{k}", {}).get("status") == "agent"
                 for k in ("d", "l", "i", "s", "v")
             )
-            rough_to = basis == "manual_time" and previous_to.get("status") == "agent"
-            provisional = basis == "calculated_rpm" or rough_mode or rough_to
+            rough_to = basis == "manual_time" and previous_to.get("status") != "confirmed"
+            # A source value is editable and may be confirmed by the technologist.
+            # Only the downstream totals stay provisional until that source is confirmed.
+            provisional = basis == "calculated_rpm" or (basis == "actual_rpm" and rough_mode)
             out.append(self.norm_source_field(o, nn))
             to_f = field(f"{o}:to", f"{nn} Основное время То", fmt(to, 3), "мин",
                          src(None, "расчёт по режимам шага 6") if to else None, op=o, required=True, formula="То = L·i / (n·S)" if o in CUTTING_OPS else None,
@@ -924,7 +959,7 @@ class Workspace:
                 for k in ("tv", "a")
             )
             f.update(derived=True, time_basis=basis, input_sig=[*time_sig, tv, a],
-                     provisional=provisional or rough_additions)
+                     provisional=provisional or rough_to or rough_additions)
             out.append(f)
             out.append(field(f"{o}:tpz", f"{nn} Подготовительно-заключительное Тпз", None, "мин на партию", None, op=o,
                              required=True, reason=NO_TABLE))
@@ -934,7 +969,9 @@ class Workspace:
                       op=o, formula="Тшт-к = Тшт + Тпз / партия",
                       reason="Нужны Тшт, Тпз и размер партии (в ТЗ партия не указана — задайте в параметрах проекта).")
             f.update(derived=True, editable=False, time_basis=basis,
-                     input_sig=[*time_sig, tv, a, tpz, batch], provisional=provisional)
+                     input_sig=[*time_sig, tv, a, tpz, batch],
+                     provisional=provisional or rough_to or rough_additions or
+                     st["steps"].get("8", {}).get("fields", {}).get(f"{o}:tpz", {}).get("status") == "agent")
             out.append(f)
         return out
 
@@ -994,8 +1031,8 @@ class Workspace:
         step["updated_at"] = now()
         step["confirmed_at"] = None
         self.save(pid, part, st)
-        if n in (1, 3, 4, 5, 6, 8):
-            follow = {3: (7,), 4: (7,), 5: (7,), 6: (6, 7, 8), 8: (8,),
+        if n in (1, 3, 4, 5, 6, 7, 8):
+            follow = {3: (7,), 4: (7,), 5: (7,), 6: (6, 7, 8), 7: (7,), 8: (8,),
                       1: (1, 3, 7) if fid == "blank_section" else (3, 7) if fid in ("blank_d", "blank_l") else ()}[n]
             for m in follow:
                 if str(m) in st["steps"]:
@@ -1016,9 +1053,11 @@ class Workspace:
         step = st["steps"].get(str(n))
         if not step:
             raise KeyError(n)
-        if n == 7:
+        if n in (7, 8):
             st = self.compute(pid, part, n, st)
             step = st["steps"][str(n)]
+            if not any(f.get("op") for f in step["fields"].values()):
+                raise ValueError("Нет операций для сверки. Добавьте операции на этапе 2.")
         for fid, f in step["fields"].items():
             if fids and fid not in fids:
                 continue
@@ -1031,6 +1070,12 @@ class Workspace:
         for target in ({1: (3, 7), 3: (7,), 4: (7,), 5: (7,), 6: (7, 8), 8: (8,)}.get(n, ())):
             if str(target) in st["steps"]:
                 st = self.compute(pid, part, target, st)
+        if n == 8 and fids is None:
+            # One explicit review confirms inputs first and then totals made ready by those inputs.
+            for f in st["steps"]["8"]["fields"].values():
+                if f["id"].endswith(":tsht") and f["value"] is not None and not f.get("provisional"):
+                    f["status"] = "confirmed"
+            self.save(pid, part, st)
         return st
 
     def accept_proposal(self, pid, part, n, fid):
@@ -1066,7 +1111,10 @@ class Workspace:
         step["updated_at"] = now()
         step["confirmed_at"] = None
         self.save(pid, part, st)
-        return self.compute(pid, part, 2, st)
+        for target in range(2, 9):
+            if target == 2 or str(target) in st["steps"]:
+                st = self.compute(pid, part, target, st)
+        return st
 
     def apply_agent(self, pid, part, n, items):
         """Ответ агента: только предложения, проверенные по кандидатам. Числа норм не принимаются."""
@@ -1097,7 +1145,15 @@ class Workspace:
         if not s or not s.get("computed_at"):
             return {"state": "new", "label": "Не начат", "questions": 0}
         fields = list(s["fields"].values())
-        empty = [f for f in fields if f.get("required") and f["value"] in (None, "") and f["status"] != "skipped"]
+        if n in (7, 8) and not any(f.get("op") for f in fields):
+            return {"state": "questions", "label": "Нет операций для сверки", "questions": 1,
+                    "why": "Добавьте операции на этапе 2."}
+        if n == 7:
+            issue = next((msg for f in fields if (msg := self.route_instruction_issue(st, f))), None)
+            if issue:
+                return {"state": "recheck", "label": "Требует повторной сверки", "questions": 1, "why": issue}
+        empty = [f for f in fields if f.get("required") and f["value"] in (None, "")
+                 and (n in (7, 8) or f["status"] != "skipped")]
         unconf = [f for f in fields if f["value"] not in (None, "") and f["status"] in ("auto", "edited", "agent")
                   and f.get("editable", True) and not f.get("context_only")]
         recheck = [f for f in fields if f.get("recheck")]
@@ -1220,11 +1276,18 @@ class Workspace:
                 for f in fields:
                     if f["id"] in targets:
                         f["blocker_targets"] = targets[f["id"]]
+                    issue = self.route_instruction_issue(st, f)
+                    if issue:
+                        f.update(status="edited", provisional=True, recheck=issue,
+                                 blocker_targets=[{"step": 7, "field": f["id"], "text": issue}])
             if n == 8:
                 existing = {f["id"] for f in fields}
                 for f in fields:
-                    if f["id"].endswith(":to") and f["op"] not in CUTTING_OPS:
-                        f["formula"] = None
+                    if f["id"].endswith(":to"):
+                        if f["op"] not in CUTTING_OPS:
+                            f["formula"] = None
+                        if f.get("time_basis") == "manual_time":
+                            f["provisional"] = False
                 for op in self.operations(pid, part, st):
                     source = self.norm_source_field(op["id"], op["number"])
                     if source["id"] not in existing:
@@ -1335,12 +1398,20 @@ class Workspace:
             fid = item.get("field")
             f = step["fields"].get(fid) if isinstance(fid, str) else None
             basis = item.get("basis")
-            value = ai_draft.proposal_value(f, item.get("value")) if f and ai_draft.eligible(n, f) else None
+            eligibility = ({**f, "recheck": self.route_instruction_issue(st, f)}
+                           if f and n == 7 else f)
+            value = ai_draft.proposal_value(f, item.get("value")) if f and ai_draft.eligible(n, eligibility) else None
             if value is None or not isinstance(basis, str) or not basis.strip():
                 rejected.append({"item": item, "why": "Поле заполнено, недоступно для оценки или нет обоснования."})
                 continue
             basis = basis.strip()[:500]
             evidence = {}
+            if n == 7:
+                evidence = {"route_sig": self.route_signature(st, f["op"])}
+                issue = self.route_instruction_issue(st, {**f, "value": value, "ai_draft": evidence})
+                if issue:
+                    rejected.append({"item": item, "why": issue})
+                    continue
             if n == 8:
                 text = packet["data"]["norm_sources"].get(f["op"], "")
                 quote = ai_draft.norm_quote(fid, value, basis, text)
@@ -1351,7 +1422,9 @@ class Workspace:
                 evidence = {"source_kind": "norm_excerpt"}
             f.update(value=value, reason=None, status="agent", derived=False, note=basis,
                      ai_draft={"basis": basis, "model": model, **evidence},
-                     source=src(None, "Из выдержки, проверьте применимость" if evidence else "Оценка ИИ, не норматив", basis))
+                     source=src(None, "Из выдержки, проверьте применимость" if n == 8 else "Оценка ИИ, не норматив", basis))
+            f.pop("recheck", None)
+            f.pop("provisional", None)
             applied.append(fid)
         step["remarks"] = review_notes(remarks, step["fields"], 60)
         step["confirmed_at"] = None if applied else step.get("confirmed_at")

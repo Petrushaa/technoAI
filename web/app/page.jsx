@@ -4,12 +4,11 @@ import Icon from "./ws/icons";
 import StepView from "./ws/step";
 import {StockView, MachinesView} from "./ws/plant";
 import {StartView, Overview, TaskView, ReleaseView, NormsView, DrawingView, Palette, FilesView, ProblemsView} from "./ws/views";
-import {get, post, req, upload, setProject} from "./api.mjs";
+import {get, post, upload, setProject} from "./api.mjs";
 
 const LAST = "technoai-project";
 const THEME = "technoai-theme";
 const DELETE_KEY = id => "technoai-delete:" + id;
-const getDeleteKey = id => { try { return localStorage.getItem(DELETE_KEY(id)); } catch { return null; } };
 const saveDeleteKey = o => { try { if (o.delete_key) localStorage.setItem(DELETE_KEY(o.project.id), o.delete_key); } catch {} };
 
 function useTheme() {
@@ -116,16 +115,16 @@ export default function Page() {
     try { localStorage.removeItem(LAST); } catch {}
     get("/api/ws/projects").then(setProjects);
   };
-  const deleteProject = async id => {
-    const key = getDeleteKey(id);
-    if (!key) throw new Error("В этом браузере нет права на удаление проекта.");
-    await req(`/api/ws/projects/${encodeURIComponent(id)}`, {method: "DELETE", headers: {"X-Project-Delete-Key": key}});
+  const archiveProject = async id => {
+    await post(`/api/ws/projects/${encodeURIComponent(id)}/archive`, {confirmed: true});
     setProjects(list => list.filter(p => p.id !== id));
-    try {
-      localStorage.removeItem(DELETE_KEY(id));
-      if (localStorage.getItem(LAST) === id) localStorage.removeItem(LAST);
-    } catch {}
-    toast("Проект удалён.");
+    try { if (localStorage.getItem(LAST) === id) localStorage.removeItem(LAST); } catch {}
+    toast("Проект в корзине. Его можно восстановить.");
+  };
+  const restoreProject = async id => {
+    await post(`/api/ws/projects/${encodeURIComponent(id)}/restore`, {confirmed: true});
+    setProjects(await get("/api/ws/projects"));
+    toast("Проект восстановлен.");
   };
   const createProject = async name => {
     const o = await post("/api/ws/projects", {name});
@@ -195,7 +194,7 @@ export default function Page() {
   if (!ready) return null;
   if (!ov) return <div className="start-shell">
     <header className="start-top"><Brand/><span className="spacer"/><ThemeSwitch pref={pref} setPref={setPref}/></header>
-    <StartView projects={projects} onCreate={createProject} onCreateFromFiles={createFromFiles} onOpen={openProject} onDelete={deleteProject} canDelete={id => !!getDeleteKey(id)} toast={toast}/>
+    <StartView projects={projects} onCreate={createProject} onCreateFromFiles={createFromFiles} onOpen={openProject} onArchive={archiveProject} onRestore={restoreProject} toast={toast}/>
     {toastMsg && <div className={"toast" + (toastMsg.err ? " err" : "")} role="status">{toastMsg.text}</div>}
   </div>;
 

@@ -44,6 +44,10 @@ class StageQuestion(BaseModel):
     include_fields: StrictBool = False
 
 
+class TrashAction(BaseModel):
+    confirmed: StrictBool = False
+
+
 class NewProject(BaseModel):
     name: str = Field(default="Заказ", max_length=120)
     source: str = Field(default="kit", pattern="^(kit|upload)$")
@@ -92,6 +96,27 @@ class AgentReply(BaseModel):
 @router.get("/api/ws/projects")
 def projects():
     return ws().projects()
+
+
+@router.get("/api/ws/project-trash")
+def project_trash():
+    return ws().project_trash()
+
+
+@router.post("/api/ws/projects/{pid}/archive")
+def archive_project(pid: str, body: TrashAction):
+    if not body.confirmed:
+        raise HTTPException(422, "Подтвердите перенос проекта в корзину.")
+    guard(lambda: ws().set_project_archived(pid, True))
+    return {"ok": True}
+
+
+@router.post("/api/ws/projects/{pid}/restore")
+def restore_project(pid: str, body: TrashAction):
+    if not body.confirmed:
+        raise HTTPException(422, "Подтвердите восстановление проекта.")
+    guard(lambda: ws().set_project_archived(pid, False))
+    return {"ok": True}
 
 
 @router.post("/api/ws/projects")

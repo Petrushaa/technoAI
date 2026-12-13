@@ -315,6 +315,7 @@ class Workspace:
                 CREATE TABLE IF NOT EXISTS ws_part (project TEXT NOT NULL, part TEXT NOT NULL, content TEXT NOT NULL,
                     PRIMARY KEY(project, part));
                 CREATE TABLE IF NOT EXISTS ws_project_delete (project TEXT PRIMARY KEY, digest TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS ws_project_trash (project TEXT PRIMARY KEY, archived TEXT NOT NULL);
             """)
             yield con
             con.commit()
@@ -324,8 +325,32 @@ class Workspace:
     # ---------- проекты ----------
     def projects(self):
         with self.db() as con:
-            rows = con.execute("SELECT id, name, created, updated FROM ws_project ORDER BY updated DESC").fetchall()
+            rows = con.execute(
+                "SELECT p.id, p.name, p.created, p.updated FROM ws_project p "
+                "LEFT JOIN ws_project_trash t ON t.project=p.id WHERE t.project IS NULL ORDER BY p.updated DESC"
+            ).fetchall()
         return [dict(r) for r in rows]
+
+    def project_trash(self):
+        with self.db() as con:
+            rows = con.execute(
+                "SELECT p.id, p.name, t.archived FROM ws_project p "
+                "JOIN ws_project_trash t ON t.project=p.id ORDER BY t.archived DESC"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def set_project_archived(self, pid, archived):
+        # Only a list marker changes. Never call permanent deletion or touch files here.
+        with self.db() as con:
+            if archived:
+                con.execute(
+                    "INSERT OR IGNORE INTO ws_project_trash(project, archived) "
+                    "SELECT id, ? FROM ws_project WHERE id=?", (now(), pid)
+                )
+            else:
+                con.execute("DELETE FROM ws_project_trash WHERE project=?", (pid,))
+            if not con.execute("SELECT id FROM ws_project WHERE id=?", (pid,)).fetchone():
+                raise KeyError(pid)
 
     def create(self, name, source="kit"):
         """source="kit": копия комплекта задания в папку проекта; "upload": пустой проект под свои файлы."""
@@ -394,6 +419,7 @@ class Workspace:
 
     def delete_project(self, pid):
         with self.db() as con:
+            con.execute("DELETE FROM ws_project_trash WHERE project=?", (pid,))
             con.execute("DELETE FROM ws_project_delete WHERE project=?", (pid,))
             con.execute("DELETE FROM ws_project WHERE id=?", (pid,))
             con.execute("DELETE FROM ws_part WHERE project=?", (pid,))

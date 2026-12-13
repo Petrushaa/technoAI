@@ -44,11 +44,13 @@ const FORMATS = [
   {t: "Техническое задание", ext: "DOCX", ok: "Тип производства, коэффициент загрузки и исполнение чертежа."},
 ];
 
-export function StartView({projects, onCreate, onCreateFromFiles, onOpen, onDelete, canDelete, toast}) {
+export function StartView({projects, onCreate, onCreateFromFiles, onOpen, onArchive, onRestore, toast}) {
   const [name, setName] = useState("Новый заказ");
   const [files, setFiles] = useState([]);
   const [kit, setKit] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
+  const [trash, setTrash] = useState(null);
+  const loadTrash = async () => setTrash(await get("/api/ws/project-trash"));
   const [busy, setBusy] = useState(false);
   useEffect(() => { get("/api/project").then(setKit).catch(() => setKit({files: []})); }, []);
   const kitDrawings = (kit?.files || []).filter(f => f.role === "Чертёж").length;
@@ -106,20 +108,31 @@ export function StartView({projects, onCreate, onCreateFromFiles, onOpen, onDele
           <Icon name="chev"/>
         </button>
         <button className="btn icon ghost danger project-delete" type="button" disabled={busy}
-          aria-label={`Удалить проект «${p.name}»`} title="Удалить проект" onClick={() => {
-            if (!canDelete(p.id)) {
-              toast("Удаление в этом браузере недоступно. Для старого проекта обратитесь к администратору.", true);
-              return;
-            }
-            setDeleteTarget(p);
-          }}>
+          aria-label={`Убрать в корзину проект «${p.name}»`} title="Убрать в корзину" onClick={() => setDeleteTarget(p)}>
           <Icon name="trash"/>
         </button>
       </div>)}</div>
     </section>}
-    {deleteTarget && <Confirm danger yes="Да, удалить"
-      text={`Удалить проект «${deleteTarget.name}»? Его файлы и расчёты восстановить не получится.`}
-      onClose={() => setDeleteTarget(null)} onYes={() => run(() => onDelete(deleteTarget.id))}/>}
+    <section className="card plist-card">
+      <h3>Корзина проектов</h3>
+      {trash === null ? <button className="btn" type="button" disabled={busy} onClick={() => run(loadTrash)}>Открыть корзину</button>
+        : <>
+          {!trash.length && <p className="reason">Корзина пуста.</p>}
+          {trash.map(p => <div key={p.id} className="project-list-row">
+            <span className="rt"><b>{p.name}</b></span>
+            <button type="button" className="btn" disabled={busy} onClick={() => run(async () => {
+              await onRestore(p.id);
+              await loadTrash();
+            })}>Восстановить</button>
+          </div>)}
+        </>}
+    </section>
+    {deleteTarget && <Confirm danger yes="Да, убрать в корзину"
+      text={`Убрать проект «${deleteTarget.name}» из списка? Его файлы и расчёты сохранятся, проект можно восстановить из корзины.`}
+      onClose={() => setDeleteTarget(null)} onYes={() => run(async () => {
+        await onArchive(deleteTarget.id);
+        if (trash !== null) await loadTrash();
+      })}/>}
   </div>;
 }
 

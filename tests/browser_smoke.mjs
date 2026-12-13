@@ -103,6 +103,17 @@ try{
   try{await eventually(()=>runJS("document.querySelectorAll('.part-table tbody tr').length===4"),20000);}
   catch(e){console.log("Catalog diagnostics",await runJS("({body:document.body.innerText.slice(0,1000),scripts:[...document.scripts].filter(x=>x.src).length})"),browserExceptions);throw e;}
   await checkLayout(1440,900,"catalog-desktop");
+  await eventually(()=>runJS("document.querySelector('[role=switch][aria-checked=false]')?.textContent.includes('Тёмная тема')"));
+  const lightPanel = await runJS("getComputedStyle(document.querySelector('.catalog')).backgroundColor");
+  await runJS("document.querySelector('[role=switch]').click(); true");
+  await eventually(()=>runJS("document.documentElement.dataset.theme==='dark'&&document.querySelector('[role=switch]').ariaChecked==='true'"));
+  if(await runJS("getComputedStyle(document.querySelector('.catalog')).backgroundColor")===lightPanel)throw new Error("Dark theme did not recolor the catalog");
+  await checkLayout(390,844,"dark-catalog-mobile");
+  await call("Page.reload");
+  await eventually(()=>runJS("document.documentElement.dataset.theme==='dark'&&document.querySelector('[role=switch]')?.ariaChecked==='true'"),20000);
+  await runJS("document.querySelector('[role=switch]').click(); true");
+  await eventually(()=>runJS("!document.documentElement.dataset.theme&&document.querySelector('[role=switch]').ariaChecked==='false'"));
+  console.log("THEME_OK: light, dark, persistence and mobile");
   await checkLayout(390,844,"catalog-mobile");
   await checkLayout(320,800,"catalog-narrow");
   await viewport(1440,900);
@@ -144,8 +155,12 @@ try{
   await runJS("document.querySelector('[data-operation=turn]').click();true");
   await eventually(()=>visible("Оборудование: кандидаты"));
   if(await visible("Учебный пример"))throw new Error("Time form is visible in the setup stage");
-  await checkLayout(1440,900,"operation-setup-desktop");
-  if(!(await clickText("#op-setup .stage-next","Далее")))throw new Error("Setup is missing its Next button");
+  await checkLayout(1366,900,"operation-setup-desktop");
+  if(!(await clickText(".pilot-overview button","Выбрать станок и инструмент")))throw new Error("Pilot resource action missing");
+  await eventually(()=>runJS("document.activeElement===document.querySelector('#pilot-resources select')"));
+  if(!(await runJS("document.querySelectorAll('#op-review select').length===0")))throw new Error("Duplicate pilot resource controls");
+  await runJS("document.querySelector('[aria-controls=op-time]').click(); true");
+  await runJS("document.querySelector('#pilot-cutting').open=true;document.querySelector('#pilot-geometry').open=true;true");
   await eventually(()=>visible("Учебный пример"));
   await eventually(()=>visible("Для начала расчёта заполните:"));
   await eventually(()=>visible("Поверхность и переход для операции 010"));
@@ -155,6 +170,45 @@ try{
   const sourceInput="#op-time .packet > label > input";
   const stageDialogs=dialogs;
   if(!(await typeValue(sourceInput,"Проверка перехода между этапами")))throw new Error("Missing turning parameter source input");
+  for(const width of [1366,390]){
+    await viewport(width,844);
+    for(let theme=0;theme<2;theme++){
+      if(theme)await runJS("document.querySelector('[role=switch]').click();true");
+      await clickText(".operation-actions button","Чертёж и источники");
+      await eventually(()=>runJS("document.querySelector('.pilot-sources')?.open===true"));
+      await checkLayout(width,844,"pilot-sources-"+width+"-"+theme);
+      if(width===390&&!(await runJS("document.querySelector('.pilot-sources').getBoundingClientRect().width>=389"))){
+        console.log("Panel size",await runJS("(()=>{const e=document.querySelector('.pilot-sources'),s=getComputedStyle(e);return {viewport:innerWidth,width:e.getBoundingClientRect().width,computed:s.width,max:s.maxWidth,box:s.boxSizing}})()"));
+        throw new Error("Source panel is not full screen");
+      }
+      await runJS("document.querySelector('[aria-label=\x22Закрыть источник\x22]').click();true");
+      await eventually(()=>runJS("document.activeElement?.textContent.includes('Чертёж и источники')"));
+      if(!(await runJS("document.querySelector("+JSON.stringify(sourceInput)+").value==='Проверка перехода между этапами'")))throw new Error("Sources lost input");
+    }
+    await runJS("document.querySelector('[role=switch]').click();true");
+  }
+  if(process.env.TECHNOAI_TEST_ENGINEERING==="1"){
+    await clickText(".pilot-overview button","Выбрать станок и инструмент");
+    for(let i=0;i<2;i++)await runJS(`(()=>{const s=document.querySelectorAll('#pilot-resources select')[${i}];s.selectedIndex=1;s.dispatchEvent(new Event('change',{bubbles:true}));return true})()`);
+    await clickText(".pilot-overview button","Уточнить исходные данные");
+    const syntheticEvidence=["Учебная поверхность","Учебный переход","Синтетический тест","Учебный паспорт"];
+    for(const [i,val] of syntheticEvidence.entries())await typeValue("#pilot-geometry .fields label:nth-child("+(i+1)+") input",val);
+    await runJS("document.querySelector('#pilot-cutting').open=true;true");
+    for(const [i,val] of ["50","120","90","0.25","2","100","500","400","0.4","10"].entries())
+      await typeValue("#pilot-cutting > .fields label:nth-child("+(i+1)+") input",val);
+    await clickText(".pilot-overview button","Рассчитать Тшт");
+    await eventually(()=>runJS("document.querySelector('.pilot-times').textContent.includes('3,08')"));
+    await typeValue("#pilot-cutting > .fields label:nth-child(8) input","300");
+    await eventually(()=>visible("Требует пересчёта"));
+    await clickText(".pilot-overview button","Пересчитать Тшт");
+    await eventually(()=>runJS("document.querySelector('.pilot-times').textContent.includes('3,96')"));
+    await clickText(".pilot-overview button","Сохранить сверку");
+    await runJS("document.querySelector('#review input[type=checkbox]').click();true");
+    await clickText("#review button","Сохранить сверку");
+    await eventually(()=>visible("Проверка операции и исходные данные сохранены."));
+    await runJS("document.querySelector('[aria-controls=op-time]').click();true");
+    console.log("PILOT_010_OK: scoped resources, grouped inputs, themes, sources, recalculation and real save to test DB");
+  }
   await checkLayout(320,800,"operation-time-next-narrow");
   if(!(await clickText("#op-time .stage-next","Далее")))throw new Error("Time is missing its Next button");
   await eventually(()=>visible("Решение технолога"));

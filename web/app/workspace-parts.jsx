@@ -142,18 +142,20 @@ export function ExportPreview({route,unsaved,href,onClose}) {
   </dialog>;
 }
 
-export function SourceDrawer({data,onClose}) {
+export function SourceDrawer({data,onClose,pilot=false,sources=null}) {
   const el=useRef(null);
   useEffect(()=>{
-    const dialog=el.current, before=document.activeElement;
+    const dialog=el.current, before=document.activeElement, scrollX=window.scrollX, scrollY=window.scrollY;
     if(!dialog.open)dialog.showModal();
-    return ()=>{if(dialog.open)dialog.close();if(before instanceof HTMLElement&&before.isConnected)before.focus({preventScroll:true});};
+    return ()=>{if(dialog.open)dialog.close();if(before instanceof HTMLElement&&before.isConnected)before.focus({preventScroll:true});
+      if(pilot)window.scrollTo(scrollX,scrollY);};
   },[]);
-  return <dialog className="source-drawer" ref={el} aria-labelledby="source-title"
+  return <dialog className={"source-drawer"+(pilot?" pilot-sources":"")} ref={el} aria-labelledby="source-title"
       onCancel={e=>{e.preventDefault();onClose()}} onClick={e=>{if(e.currentTarget===e.target)onClose()}}>
-    <div className="drawer-inner"><div className="drawer-title"><h2 id="source-title">Первоисточник</h2>
+    <div className="drawer-inner"><div className="drawer-title"><h2 id="source-title">{pilot?"Чертёж и источники":"Первоисточник"}</h2>
       <button type="button" className="icon-btn" aria-label="Закрыть источник" onClick={onClose}><Icon name="close"/></button></div>
-      <PdfView data={data} large/>
+      {sources}
+      {data.url?<PdfView data={data} large/>:<p>Оригинал PDF недоступен. {data.title} {data.excerpt}</p>}
     </div>
   </dialog>;
 }

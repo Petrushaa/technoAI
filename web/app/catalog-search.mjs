@@ -7,3 +7,8 @@ export function matchesCatalogTerm(part,query){
   const tokens=new Set(text.split(/[^\p{L}\p{N}]+/u));
   return words.every(w=>/^\d+$/.test(w)?tokens.has(w):text.includes(w));
 }
+export function findCatalogExample(drawings) {
+  const matches = drawings.filter(part => part.title === "Вал 1" &&
+    part.variant === "00" && part.figure === "1");
+  return matches.length === 1 && matches[0].operations > 0 ? matches[0] : null;
+}

@@ -99,6 +99,8 @@ a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,te
 .empty{padding:28px 18px;text-align:center;color:var(--muted);border-top:1px solid var(--line);margin:0}
 .empty h3{font-size:18px;color:var(--text);margin:0}
 .empty p{margin:5px 0 12px}
+.catalog-example{display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap;margin-bottom:12px}
+.catalog-example p{margin:0;color:var(--muted)}
 .card-tools{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin-bottom:12px}
 .notice{color:#5d4c24;background:#f8eed8;border:1px solid #e4d7b4;border-radius:4px;padding:4px 7px;font-size:12px;font-weight:650}
 .unsaved{background:#fff0dd;color:#704a0d;white-space:nowrap}

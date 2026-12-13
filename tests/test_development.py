@@ -40,6 +40,17 @@ def operation(project, key="turn"):
     return next(o for o in project["operations"] if o["id"] == key)
 
 
+def save_scoped_turn(client, inputs=TURN, setup=True, **extra):
+    op=operation(client.get(path()).json())
+    response=client.post(path()+"/review",json={"operation":"turn","checked":True,
+        "machine_key":op["equipment"][0]["key"],"tool_key":op["tools"][0]["key"],
+        "calculation":inputs,"turn_evidence":{"surface":"Учебная поверхность","transition":"Учебный переход",
+            "geometry_source":"Условие теста","resource_source":"Учебный паспорт",
+            "setup_source":"Отдельная учебная карта" if setup else ""}, **extra})
+    assert response.status_code==200, response.text
+    return response.json()
+
+
 def test_no_fabricated_values_and_legacy_parity(client):
     preset = client.get("/api/project").json()["presets"][0]
     result = run(client, preset_id=preset["id"])
@@ -72,7 +83,9 @@ def test_no_fabricated_values_and_legacy_parity(client):
 
 def test_all_available_calculations_and_batch_recalculation(client):
     operations = {o["id"]: {"norm": NORM} for o in client.get(path()).json()["operations"]}
-    operations["turn"] = {"calculation": TURN}
+    del operations["turn"]
+    save_scoped_turn(client)
+    before=main.DB.read_bytes()
     answers = dict(operations=operations, batch=10, batch_source="Тест", allowances={"A": LAYER})
     result = run(client, **answers)
     assert result["summary"]["with_unit_time"] == result["summary"]["with_setup_time"] == 8
@@ -89,7 +102,7 @@ def test_all_available_calculations_and_batch_recalculation(client):
     other = operation(run(client, **answers))
     assert other["unit_min"] == current["unit_min"]
     assert other["time"]["t_unit_calc_min"] == pytest.approx(6.08)
-    assert not main.DB.exists()
+    assert main.DB.read_bytes()==before
 
 
 def test_partial_results_and_independent_failures(client, monkeypatch):
@@ -116,12 +129,7 @@ def test_partial_results_and_independent_failures(client, monkeypatch):
 
 
 def test_reuse_review_merge_and_invalidation(client, monkeypatch):
-    original = client.get(path()).json()
-    turn = operation(original)
-    saved = {"operation": "turn", "checked": True, "note": "Сверено в тесте",
-             "machine_key": turn["equipment"][0]["key"], "tool_key": turn["tools"][0]["key"],
-             "calculation": TURN}
-    assert client.post(path() + "/review", json=saved).status_code == 200
+    saved = save_scoped_turn(client,note="Сверено в тесте")
     before = main.DB.read_bytes()
     result = run(client, batch=4, batch_source="Тест", operations={
         "turn": {"calculation": {"passes": 1, "input_source": "Уточнение"}}})
@@ -130,7 +138,8 @@ def test_reuse_review_merge_and_invalidation(client, monkeypatch):
     assert op["review"]["selected_tool"]["key"] == saved["tool_key"]
     assert op["parameters"]["passes"]["origin"] == "answer"
     assert op["parameters"]["diameter_mm"]["source"] == TURN["input_source"]
-    assert op["cutting"]["t0_min"] == pytest.approx(1.2)
+    assert op["cutting"]["t0_min"] is None
+    assert op["unit_min"] is None
     assert op["time"]["status"] == CHECK
     assert main.DB.read_bytes() == before
     assert operation(run(client))["cutting"]["t0_min"] == pytest.approx(2.4)
@@ -149,7 +158,7 @@ def test_public_reference_and_conflict(client):
                   incomplete_unit_min=2, transition_source="Тест", batch=3)
     result = run(client, operations={"turn": {"public": params}})
     op = operation(result)
-    assert op["setup_min"] == 7 and op["unit_min"] == pytest.approx(3.794)
+    assert op["setup_min"] is None and op["unit_min"] is None
     assert op["time"]["basis"] and op["cutting"] is None
     conflict = run(client, batch=4, batch_source="Другая партия", operations={"turn": {"public": params}})
     assert operation(conflict)["unit_min"] is None
@@ -177,7 +186,7 @@ def test_invalid_requests_and_incomplete_sources(client):
                  {"batch": True}):
         assert client.post(path() + "/develop", json=body).status_code == 422
     result = run(client, batch=7, operations={"turn": {"calculation": TURN}})
-    assert operation(result)["unit_min"] == pytest.approx(3.08)
+    assert operation(result)["unit_min"] is None
     assert operation(result)["time"]["t_unit_calc_min"] is None
     assert any(q["fields"] == ["batch_source"] for q in result["questions"])
 
@@ -190,8 +199,8 @@ def test_source_conflict_and_missing_catalogs(client, monkeypatch):
     result = run(client, operations={"turn": {"calculation": TURN}})
     assert result["steps"]["equipment"] == result["steps"]["tools"] == NEED
     assert any(q["id"] == "planning_load_factor" and q["status"] == CHECK for q in result["questions"])
-    assert operation(result)["cutting"]["t0_min"] == pytest.approx(2.4)
-    assert operation(result)["unit_min"] == pytest.approx(3.08)
+    assert operation(result)["cutting"]["t0_min"] is None
+    assert operation(result)["unit_min"] is None
     assert not operation(result)["tools"] and not operation(result)["equipment"]
 
 
@@ -199,7 +208,7 @@ def test_conflicting_rpm_keeps_independent_time_and_setup(client):
     result = run(client, operations={"turn": {"calculation": {**TURN, "actual_rpm": 1200}},
                                      "bore": {"norm": NORM}})
     assert result["steps"]["cutting"] == CHECK
-    assert operation(result)["unit_min"] is None and operation(result)["setup_min"] == 15
+    assert operation(result)["unit_min"] is None and operation(result)["setup_min"] is None
     assert operation(result, "bore")["unit_min"] == 2
     assert any(q["id"] == "cutting.turn" for q in result["questions"])
 

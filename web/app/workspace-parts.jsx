@@ -1,6 +1,6 @@
 "use client";
 import {useEffect,useRef} from "react";
-import {matchesCatalogTerm} from "./catalog-search.mjs";
+import {findCatalogExample,matchesCatalogTerm} from "./catalog-search.mjs";
 
 export const PHASE={fresh:"Не начата",working:"В работе",stale:"Сверить заново",reviewed:"Операции сверены"};
 
@@ -29,11 +29,17 @@ export function Badge({phase}) {
   return <span className={"phase phase-"+phase}><i aria-hidden="true"/>{PHASE[phase]}</span>;
 }
 
-export function PartCatalog({drawings=[],query,setQuery,phase,setPhase,open,loading,error}) {
+export function PartCatalog({drawings=[],query,setQuery,phase,setPhase,open,loading,error,retry,hasFiles}) {
   const count=Object.fromEntries(Object.keys(PHASE).map(key=>[key,drawings.filter(d=>d.progress===key).length]));
   const matches=drawings.filter(d=>(phase==="all"||d.progress===phase)&&matchesCatalogTerm(d,query));
+  const example=findCatalogExample(drawings);
   const reset=()=>{setQuery("");setPhase("all")};
-  return <section className="catalog panel" aria-labelledby="catalog-heading">
+  return <>
+    {example&&<section className="panel catalog-example" aria-label="Пример из комплекта">
+      <button type="button" className="btn primary" onClick={()=>open(example.id,true)}><Icon name="arrow"/>Открыть пример: Вал 1</button>
+      <p>Чертёж и черновой маршрут для исполнения 00, рис. 1. Маршрут требует проверки технологом.</p>
+    </section>}
+    <section className="catalog panel" aria-labelledby="catalog-heading">
     <div className="catalog-tools">
       <div className="catalog-title"><h2 id="catalog-heading">Каталог</h2><span className="count-chip">{drawings.length}</span></div>
       <label className="quick-search"><Icon name="search" size={16}/><span className="sr-only">Поиск по деталям</span>
@@ -47,11 +53,17 @@ export function PartCatalog({drawings=[],query,setQuery,phase,setPhase,open,load
         </button>)}
       {(phase!=="all"||query)&&<button type="button" className="clear-filter" onClick={reset}>Сбросить</button>}
     </div>
-    {loading&&!drawings.length?<p className="empty" role="status">Загружаю каталог…</p>:
-      !matches.length?<div className="empty">
-        <h3>{error?"Каталог недоступен":drawings.length?"Детали не найдены":"В комплекте пока нет деталей"}</h3>
-        <p>{drawings.length?"Измените запрос или сбросьте фильтр.":error?"Повторите загрузку после восстановления доступа.":"Откройте отдельный PDF или добавьте чертёж в папку комплекта."}</p>
-        {!!drawings.length&&<button type="button" className="btn" onClick={reset}>Показать все детали</button>}
+    {loading?<p className="empty" role="status">Загружаю каталог…</p>:
+      error?<div className="empty" role="alert">
+        <h3>Каталог недоступен</h3><p>{error}</p><button type="button" className="btn" onClick={retry}>Повторить загрузку каталога</button>
+      </div>:!drawings.length?<div className="empty">
+        <h3>{hasFiles?"В комплекте пока нет читаемых чертежей":"Локальный комплект не подключён"}</h3>
+        <p>Заводские файлы не входят в репозиторий. Чтобы подключить законно полученный комплект, поместите его файлы в папку <code>Приложение к заданию</code> в корне проекта и обновите страницу.</p>
+        <p>Свой PDF можно открыть кнопкой «Загрузить чертёж PDF».</p>
+      </div>:!matches.length?<div className="empty">
+        <h3>Детали не найдены</h3>
+        <p>Измените запрос или сбросьте фильтр.</p>
+        <button type="button" className="btn" onClick={reset}>Показать все детали</button>
       </div>:<>
         <div className="results-caption" role="status">Показано: {matches.length} из {drawings.length}</div>
         <table className="part-table" aria-label="Детали проекта">
@@ -65,7 +77,7 @@ export function PartCatalog({drawings=[],query,setQuery,phase,setPhase,open,load
           </tr>)}</tbody>
         </table>
       </>}
-  </section>;
+  </section></>;
 }
 
 export function PdfView({data,large=false}) {
@@ -74,6 +86,38 @@ export function PdfView({data,large=false}) {
     <div className="pdf-heading"><span>{data.title}</span><a target="_blank" rel="noreferrer" href={data.url}>В новой вкладке ↗</a></div>
     {data.excerpt&&<p className="excerpt">{data.excerpt}</p>}
     <iframe loading="lazy" title={"Источник: "+data.title} src={data.url}/>
+  </div>;
+}
+
+export function DrawingEvidence({drawing,pdf,onSource,replacement}) {
+  const primary=drawing.drawing_fields||{};
+  const facts=(drawing.facts||[]).filter(f=>!["Обозначение","Материал"].includes(f.label));
+  function field(label,fact){
+    const source=fact?.source;
+    const caption=source&&[source.file,source.page&&"лист "+source.page,source.section].filter(Boolean).join(" · ");
+    const url=source?.file_id&&(source.file_id===drawing.id?pdf?.url:"/backend/source/"+source.file_id);
+    return <div key={label}><span>{label}</span><strong>{fact?.value||"Не распознано"}</strong>
+      {caption&&(onSource&&source.file_id?<button type="button" className="source" onClick={()=>onSource(source)}>{caption} ↗</button>:
+        url?<a className="source" href={url.split("#")[0]+"#page="+(source.page||1)} target="_blank" rel="noreferrer">{caption} ↗</a>:
+          <small className="source notlink">{caption}</small>)}
+      {source?.excerpt&&<small>Фрагмент: «{source.excerpt}»</small>}
+      {fact?.review&&<small>{fact.review}</small>}
+    </div>;
+  }
+  return <div className="drawing-layout">
+    <section className="panel preview"><h2>Исходный PDF</h2><PdfView data={pdf} large/></section>
+    <section className="panel"><h2>Данные для сверки</h2>
+      {drawing.has_text===false?<p className="message">В PDF не удалось получить текст для распознавания. Оригинал можно просмотреть. Загрузите другой PDF, чтобы получить данные для черновика.</p>:
+        <p className="subtle">Сверьте извлечённые сведения с оригиналом. Некоторые поля могут отсутствовать.</p>}
+      <div className="facts">{field("Наименование",primary.name)}{field("Обозначение",primary.designation)}
+        {field("Материал",primary.material)}{facts.map(f=>field(f.label,f))}</div>
+      {drawing.blank&&<div className="packet"><h3>{drawing.blank.title}</h3>
+        <p>{drawing.blank.source?.excerpt||"Подтверждённое ограничение по заготовке не найдено."}</p>
+        {drawing.blank.source&&<small className="source notlink">{drawing.blank.source.file} · {drawing.blank.source.section}</small>}
+      </div>}
+      {drawing.issues.filter(i=>drawing.has_text!==false||!i.startsWith("В PDF ")).map(i=><p key={i} className="subtle">{i}</p>)}
+      {replacement}
+    </section>
   </div>;
 }
 

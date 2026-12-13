@@ -73,7 +73,7 @@ def drawing_facts(d, data, *, material_answer=None, variant_answer=None):
     drawing_type="casting" if casting else ("shaft" if material_text.lower().startswith("сталь") and name and name["value"].startswith("Вал") else None)
     if not drawing_type: notes=["Не определён тип детали. Нет права строить маршрут по одному названию файла."]
     else: notes=[]
-    if not text_layer: notes.append("Текстовый слой не найден. Нужна ручная разметка или OCR, которого в этой версии нет.")
+    if not text_layer: notes.append("В PDF не удалось получить текст для распознавания.")
     if not material: notes.append("Материал не распознан надёжно. Проверьте основную надпись.")
     if options and not purpose:
         notes.append("На чертеже несколько исполнений: "+", ".join(options)+". До выбора исполнения варианты маршрута не утверждаются.")
@@ -118,7 +118,8 @@ def drawing_facts(d, data, *, material_answer=None, variant_answer=None):
             "material":material,"name":name,"casting":casting,"heat":heat,
             "thread":None if unresolved_view and variant_answer and purpose else thread,
             "spline":spline,"pocket":None if unresolved_view and variant_answer and purpose else pocket,
-            "conflicts":conflicts,"identity_changed":identity_changed}
+            "outer":outer if outer in facts else None,
+            "conflicts":conflicts,"identity_changed":identity_changed,"has_text":text_layer}
 
 def propose_blank(features, data):
     drawing_type=features["type"]
@@ -169,7 +170,54 @@ def tools_for(stage, data):
     if "profile_tools" in data:
         return [r for r in data["profile_tools"] if stage in r["stages"]
                 and r["key"] not in data.get("excluded_tools", ())][:5]
-    return stock_candidates(data,STAGES[stage]["tool"],n=5,cut=(stage!="control"))
+    return stock_candidates(data,STAGES[stage]["tool"],n=5,cut=(stage!="control"),stage=stage)
+
+
+RESOURCE_POLICY = "classification-v1"
+# Match the tool itself at the start of the stock description. A mention in a
+# fastener, holder or measuring accessory description does not identify a cutter.
+TOOL_TYPES = {
+    "blank": ("ленточная пила или пила с указанием металла", r"^пила\s+(?:ленточная\b|(?:дисковая\s+)?по\s+металл)"),
+    "turn": ("токарный резец или пластина", r"^(?:(?:алмазный\s+)?резец\b|пластина\b.*токар)"),
+    "mill": ("фреза", r"^фреза\b"),
+    "bore": ("сверло или расточной инструмент", r"^(?:сверло\b|резец\b.*расточн)"),
+    "thread": ("резьбонарезной инструмент", r"^(?:метчик\b|плашка\b|резец\b.*резьбов)"),
+    "spline": ("шлицевая фреза", r"^фреза\b.*шлиц"),
+    "finish": ("шлифовальный круг", r"^круг\s+шлиф"),
+    "control": ("измерительный инструмент", r"^(?:калибр\b|микрометр\b)"),
+}
+
+
+def tool_type(stage, name):
+    kind, pattern = TOOL_TYPES.get(stage, ("не классифицировано", None))
+    name = compact(name).casefold().replace("ё", "е")
+    if not pattern or not re.search(pattern,name):
+        return "не классифицировано"
+    if stage == "blank" and re.search(r"\b(?:дер\.?\s*обр|дерево\w*|древесин\w*|по\s+дереву)\b",name):
+        return "не классифицировано"
+    return kind
+
+
+def turning_scope(features, data):
+    variant = features["variant"] or {}
+    if variant.get("origin")=="answer" or ((features["name"] or {}).get("value"),
+            variant.get("variant"),variant.get("figure")) != ("Вал 1","00","1"):
+        return None
+    handbook = data["curated"].get(".djvu")
+    return {
+        "surface_candidate": features["outer"],
+        "variant_source": variant["source"],
+        "methods": [reference(handbook, section=RULES["method"][k]) for k in ("allowance","cutting","time")] if handbook else [],
+    }
+
+
+def populate_resources(op, features, data):
+    key=op["id"]
+    op["equipment"]=equipment_for(key,features,data)
+    if not (key=="blank" and (features["casting"] or features.get("blank_method")=="forging")):
+        op["tools"]=tools_for(key,data)
+    if key=="turn" and (scope:=turning_scope(features,data)):
+        op["turning_scope"]=scope
 
 def analyze_drawing(d, data):
     features=drawing_facts(d,data)
@@ -177,11 +225,12 @@ def analyze_drawing(d, data):
     blank=propose_blank(features,data)
     stages=preliminary_route(features)
     for op in stages:
-        op["equipment"]=equipment_for(op["id"],features,data)
-        op["tools"]=tools_for(op["id"],data)
+        populate_resources(op,features,data)
         if op["equipment"]: op["status"]="черновик"
     notes.append("Маршрут предварительный. Для выпуска нужны полная разметка чертежа, паспортные ограничения, оснастка и подтверждённые заводские нормативы.")
     return {"id":d["id"],"file":d["name"],"title":name["value"] if name else d["name"],
+            "has_text":features["has_text"],
+            "drawing_fields":{"name":name,"designation":None,"material":features["material"]},
             "facts":facts,"issues":notes,"blank":blank,"operations":stages,"variant":purpose,
             "stock_date":data["stock"]["date"],"draft_only":True}
 
@@ -198,16 +247,21 @@ def machine_candidates(data, pattern):
             rows.append({**reference(line["file"],line["page"],s,line["id"]), "key":key})
     return rows[:5]
 
-def stock_candidates(data, pattern,n=20,cut=False):
+def stock_candidates(data, pattern,n=20,cut=False,stage=None):
     if not pattern: return []
     out=[]
     for row in data["stock"]["rows"]:
         title=row["name"]
-        if not re.search(pattern,title,re.I): continue
+        family=tool_type(stage,title) if stage else None
+        if stage and family=="не классифицировано": continue
+        if not stage and not re.search(pattern,title,re.I): continue
         if cut and (row["quantity"]<=0 or re.search(r"калибр|контрол|кольцо|пробк",title,re.I)): continue
         key=stable_key(data["stock"]["file"],row["sheet"],row["row"],title,row["quantity"])
         if key in data.get("excluded_tools", ()): continue
         out.append({**row,"key":key,"source":reference(data["stock"]["file"],section=f'{row["sheet"]}!A{row["row"]}:B{row["row"]}',excerpt=title)})
+        if family:
+            out[-1].update(tool_type=family, compatibility="Тип подходит для предварительного подбора. Применимость к переходу не проверена.",
+                           availability="unknown")
         if len(out)==n: break
     return out
 

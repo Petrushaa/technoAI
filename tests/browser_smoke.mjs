@@ -51,6 +51,55 @@ try{
       await writeFile("runtime/workbench-"+tag+".png",Buffer.from(capture.data,"base64"));
     }
   }
+  if(process.env.TECHNOAI_TEST_EMPTY==="1"){
+    await eventually(()=>visible("Локальный комплект не подключён"));
+    await checkLayout(390,844,"catalog-empty");
+    if(await visible("Открыть пример: Вал 1"))throw new Error("Example shown without catalog drawing");
+    await typeValue(".quick-search input","Вал 1");
+    if(await visible("Детали не найдены"))throw new Error("Empty kit shown as empty search");
+    const pdfPath=join(dir,"test-text.pdf");
+    const stream="BT /F1 14 Tf 20 100 Td (Synthetic text drawing) Tj ET\n";
+    const objects=["<< /Type /Catalog /Pages 2 0 R >>","<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+      "<< /Length "+stream.length+" >>\nstream\n"+stream+"endstream","<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"];
+    let pdf="%PDF-1.4\n";
+    const offsets=objects.map((body,i)=>{const offset=pdf.length;pdf+=(i+1)+" 0 obj\n"+body+"\nendobj\n";return offset;});
+    const xref=pdf.length;
+    pdf+="xref\n0 6\n0000000000 65535 f \n"+offsets.map(n=>String(n).padStart(10,"0")+" 00000 n \n").join("")+
+      "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n"+xref+"\n%%EOF\n";
+    await writeFile(pdfPath,pdf);
+    const {root}=await call("DOM.getDocument");
+    const {nodeId}=await call("DOM.querySelector",{nodeId:root.nodeId,selector:'input[aria-label="Загрузить чертёж PDF"]'});
+    if(!nodeId)throw new Error("Accessible PDF upload missing");
+    await call("DOM.setFileInputFiles",{nodeId,files:[pdfPath]});
+    await eventually(()=>visible("test-text.pdf"));
+    await eventually(()=>runJS("Boolean(document.querySelector('iframe[src^=blob]'))"));
+    await eventually(async()=>await visible("Данные для сверки")&&await visible("Не распознано"));
+    if(await visible("В PDF не удалось получить текст для распознавания"))throw new Error("Partial recognition treated as no text");
+    if(await visible("Открыть черновой маршрут"))throw new Error("Unsupported route offered for partial PDF");
+    await clickText(".side-nav button","Разработка");
+    await eventually(()=>runJS("Boolean(document.querySelector('.engineering form input[type=file]'))"));
+    const formRoot=await call("DOM.getDocument");
+    const formFile=await call("DOM.querySelector",{nodeId:formRoot.root.nodeId,selector:".engineering form input[type=file]"});
+    await call("DOM.setFileInputFiles",{nodeId:formFile.nodeId,files:[pdfPath]});
+    await eventually(()=>visible("Данные для сверки"));
+    if(await runJS("!Array.from(document.querySelectorAll('.engineering form button')).find(e=>e.textContent==='Построить черновой маршрут')?.disabled"))
+      throw new Error("Incomplete drawing can start a stored project");
+    await clickText(".engineering form summary","Условия заказа · необязательно");
+    await typeValue(".engineering form textarea","Учебные условия");
+    const silent=join(dir,"no-text.pdf"), invalid=join(dir,"invalid.pdf");
+    await writeFile(silent,pdf.replace("Synthetic text drawing"," ".repeat("Synthetic text drawing".length)));
+    await writeFile(invalid,"not a PDF");
+    await call("DOM.setFileInputFiles",{nodeId:formFile.nodeId,files:[silent]});
+    await eventually(()=>visible("В PDF не удалось получить текст для распознавания"));
+    if(!(await runJS("document.querySelector('.engineering form textarea').value==='Учебные условия'")))
+      throw new Error("Replacing a PDF lost the order inputs");
+    await call("DOM.setFileInputFiles",{nodeId:formFile.nodeId,files:[invalid]});
+    await eventually(()=>runJS("Boolean(document.querySelector('.engineering form [role=alert]'))"));
+    if(await visible("В PDF не удалось получить текст для распознавания"))throw new Error("Invalid PDF treated as PDF without text");
+    if(browserExceptions.length)throw new Error("Page exceptions: "+browserExceptions.join(" / "));
+    console.log("BROWSER_EMPTY_OK: empty kit, search, 390 px, synthetic text PDF");
+  }else{
   try{await eventually(()=>runJS("document.querySelectorAll('.part-table tbody tr').length===4"),20000);}
   catch(e){console.log("Catalog diagnostics",await runJS("({body:document.body.innerText.slice(0,1000),scripts:[...document.scripts].filter(x=>x.src).length})"),browserExceptions);throw e;}
   await checkLayout(1440,900,"catalog-desktop");
@@ -78,7 +127,15 @@ try{
   await eventually(()=>visible("Детали не найдены"));
   await clickText(".empty button","Показать все детали");
   await eventually(()=>runJS("document.querySelectorAll('.part-table tbody tr').length===4"));
-  await clickText(".row-title","Вал 1");
+  await viewport(390,844);
+  await runJS("document.querySelector('.page-head input[type=file]').focus();true");
+  await call("Input.dispatchKeyEvent",{type:"rawKeyDown",key:"Tab",code:"Tab",windowsVirtualKeyCode:9});
+  await call("Input.dispatchKeyEvent",{type:"keyUp",key:"Tab",code:"Tab",windowsVirtualKeyCode:9});
+  await eventually(()=>runJS("document.activeElement?.textContent.trim()==='Открыть пример: Вал 1'"));
+  await call("Input.dispatchKeyEvent",{type:"keyDown",key:"Enter",code:"Enter",text:"\r",windowsVirtualKeyCode:13});
+  await call("Input.dispatchKeyEvent",{type:"keyUp",key:"Enter",code:"Enter",windowsVirtualKeyCode:13});
+  await eventually(()=>runJS("document.querySelector('h1')?.textContent==='Вал 1' && document.querySelector('.metadata')?.textContent.includes('00, рис. 1')"));
+  await eventually(()=>runJS(`Boolean(document.querySelector('iframe[src^="/backend/source/"]'))`));
   await eventually(()=>visible("Сверьте исполнение 00"));
   await eventually(()=>visible("40xh8x2x9g"));
   await checkLayout(1440,900,"workflow-drawing");
@@ -91,6 +148,8 @@ try{
   if(!(await clickText("#op-setup .stage-next","Далее")))throw new Error("Setup is missing its Next button");
   await eventually(()=>visible("Учебный пример"));
   await eventually(()=>visible("Для начала расчёта заполните:"));
+  await eventually(()=>visible("Поверхность и переход для операции 010"));
+  await eventually(()=>visible("Отдельное основание Тпз"));
   if(!(await runJS("document.querySelector('[aria-describedby=turn-missing]')?.disabled")))throw new Error("Missing inputs do not disable turning calculation");
   await checkLayout(1440,900,"operation-desktop");
   const sourceInput="#op-time .packet > label > input";
@@ -200,8 +259,13 @@ try{
     await eventually(async()=>await visible("Тшт — 3,08 мин")&&await visible("Тпз — не подтверждено"));
     console.log("SYNTHETIC_REVIEW_OK: manual exchange fixture, explicit confirmation, no setup time");
     await runJS(`(()=>{const s=document.querySelector(".engineering form select");s.value=[...s.options].find(o=>o.text==="Вал 1").value;s.dispatchEvent(new Event("change",{bubbles:true}));return true})()`);
-    await clickText(".engineering button","Разработать техпроцесс");
+    await eventually(()=>runJS("Array.from(document.querySelectorAll('.engineering button')).some(e=>e.textContent==='Построить черновой маршрут'&&!e.disabled)"));
+    await clickText(".engineering button","Построить черновой маршрут");
     await eventually(()=>visible("проект v1"));
+    await clickText(".eng-tabs button","Маршрут");
+    await runJS("document.querySelector('.engineering section>details').open=true;true");
+    await eventually(()=>visible("Станок — Нет назначения. Инструмент — Нет назначения."));
+    if(await visible("ЗАКЛЕПКИ К ПИЛАМ"))throw new Error("Unclassified stock item shown for operation 005");
     await checkLayout(320,800,"engineering-summary");
     await clickText(".eng-tabs button","Маршрут");
     await eventually(()=>runJS("document.querySelectorAll('.engineering section>details').length>=8"));
@@ -231,6 +295,11 @@ try{
     if(!(await visible("Ограниченный парк (синтетическое)")))throw new Error("Profile switch preview missing");
     await clickText(".engineering button","Применить как новую версию");
     await eventually(()=>visible("проект v3"));
+    const versionSelect=(version)=>runJS(`(()=>{const s=[...document.querySelectorAll(".engineering .card-tools select")][1];s.value="${version}";s.dispatchEvent(new Event("change",{bubbles:true}));return true})()`);
+    await versionSelect(1);
+    await eventually(()=>visible("Историческая версия"));
+    await versionSelect(3);
+    await eventually(()=>visible("проект v3"));
     await clickText(".engineering button","Предпросмотр XLSX");
     await eventually(()=>visible("Скачать проект XLSX"));
     const saved=await fetch(appUrl+"backend/project/work").then(r=>r.json());
@@ -244,6 +313,7 @@ try{
   }
   if(browserExceptions.length)throw new Error("Page exceptions: "+browserExceptions.join(" / "));
   console.log("BROWSER_OK: catalog/search/empty results, 1440/390/320 px, filter persistence, PDF drawer, drawing data, confirmation, Excel, times, guided drawing and export, missing inputs, operation stages, mobile picker, stock and allowance");
+  }
 
 } finally {
   if(browserError && process.env.TECHNOAI_TEST_DEBUG==="1")console.log("Headless diagnostics:",browserError);

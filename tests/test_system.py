@@ -91,7 +91,8 @@ def test_export_saves_only_reviewed_inputs(client):
         assert not xml.findall(".//m:f",ns)
         assert "=формула" in z.read("xl/worksheets/sheet1.xml").decode()
         assert "Черновой переход" in z.read("xl/worksheets/sheet1.xml").decode()
-        assert any(float(x.text)==pytest.approx(3.564) for x in xml.findall(".//m:v",ns))
+        assert not any(float(x.text)==pytest.approx(3.564) for x in xml.findall(".//m:v",ns))
+        assert "Тшт не подтверждено" in z.read("xl/worksheets/sheet1.xml").decode()
 
 def test_stock_upload_and_origin(client):
     r=client.get("/api/stock",params={"q":"шлиц"})

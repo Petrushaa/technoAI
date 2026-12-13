@@ -1,6 +1,6 @@
 "use client";
 import {useEffect, useRef, useState} from "react";
-import {PdfView} from "./workspace-parts";
+import {DrawingEvidence,PdfView} from "./workspace-parts";
 import SyntheticReview from "./synthetic-review";
 
 const ROOT = "/project";
@@ -48,8 +48,11 @@ export default function Engineering({drawings, initialDrawing, initialFile, acti
   const [criterion,setCriterion]=useState(""),[assist,setAssist]=useState(false),[error,setError]=useState("");
   const [preview,setPreview]=useState(null),[busy,setBusy]=useState(""),[section,setSection]=useState("summary");
   const [dirty,setDirty]=useState(false),[exportOpen,setExportOpen]=useState(false);
+  const [evidence,setEvidence]=useState(null);
   const lock=useRef(false), alive=useRef(false);
   const current=rec?.result;
+  const reviewed=evidence?.drawing===drawing&&evidence?.file===file?evidence:null;
+  const canDevelop=Boolean(reviewed?.result?.has_text&&reviewed.result.operations.length);
   const refresh=async()=>{
     const [p,s]=await Promise.all([request(ROOT+"/profiles"),request(ROOT+"/work")]);
     if(!alive.current) return;
@@ -65,6 +68,20 @@ export default function Engineering({drawings, initialDrawing, initialFile, acti
       .catch(e=>alive.current&&setError(e.message));
     return ()=>{alive.current=false;guard.current=null;};
   },[]);
+  useEffect(()=>{
+    if(rec||(!drawing&&!file))return;
+    let active=true;
+    let url;
+    const body=file?new FormData():null;
+    if(file)body.append("file",file);
+    const read=file?request("/drawings/upload",{method:"POST",body}):request("/drawings/"+drawing);
+    read.then(result=>{
+      if(!active)return;
+      url=file?URL.createObjectURL(file):"/backend/source/"+result.id;
+      setEvidence({drawing,file,result,pdf:{title:result.file,url:url+"#page=1"}});
+    }).catch(err=>{if(active)setEvidence({drawing,file,error:err.message});});
+    return ()=>{active=false;if(file&&url)URL.revokeObjectURL(url);};
+  },[drawing,file,rec,request]);
   useEffect(()=>{
     const unsaved = dirty || Boolean(preview);
     guard.current=()=>!lock.current&&(!unsaved||window.confirm("Выйти без применения изменений?"));
@@ -82,6 +99,7 @@ export default function Engineering({drawings, initialDrawing, initialFile, acti
   }
   async function create(e) {
     e.preventDefault();
+    if(!canDevelop)return;
     const options={drawing_id:file?null:drawing,profile_id:profile,requirements,
       conditions:{assist,...(batch?{batch:Number(batch),batch_source:basis}:{} )},...(criterion?{criterion}:{})};
     const value=await action("Разрабатываю техпроцесс…",async()=>{
@@ -141,20 +159,34 @@ export default function Engineering({drawings, initialDrawing, initialFile, acti
       <div className="fields">
         <label>Чертёж из каталога<select value={drawing} disabled={!!file||!!busy} onChange={e=>setDrawing(e.target.value)}>
           <option value="">Выберите деталь</option>{drawings.map(d=><option key={d.id} value={d.id}>{d.title}</option>)}</select></label>
-        <label>Или загрузите PDF<input type="file" accept=".pdf,application/pdf" disabled={!!busy} onChange={e=>setFile(e.target.files[0]||null)}/>{file?.name}</label>
+        <label>{file?"Заменить PDF":"Или загрузите PDF"}<input type="file" accept=".pdf,application/pdf" disabled={!!busy}
+          onChange={e=>{const next=e.target.files[0];e.target.value="";if(next){setEvidence(null);setFile(next);}}}/>{file?.name}</label>
         <label>Предприятие<select required value={profile} disabled={!!busy} onChange={e=>setProfile(e.target.value)}>
           {profiles.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
-        <label>Критерий сравнения<select value={criterion} disabled={!!busy} onChange={e=>setCriterion(e.target.value)}>
-          <option value="">По профилю</option>{Object.entries(CRITERIA).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
       </div>
-      <p className="subtle">{configured(profiles,profile)?.description}</p>
-      <details className="packet"><summary>Условия заказа и модель</summary>
+      {file&&<button type="button" className="btn" disabled={!!busy} onClick={()=>{setEvidence(null);setFile(null);setDirty(true);}}>Выбрать чертёж из каталога</button>}
+      <p className="subtle">Предприятие определяет, по каким справочникам искать оборудование и инструмент. {configured(profiles,profile)?.description}</p>
+      {reviewed?.error?<p role="alert" className="message error">{reviewed.error}</p>:
+        reviewed?.result?<div>
+          <p>Исходный чертёж · <a href={reviewed.pdf.url} target="_blank" rel="noreferrer">{reviewed.result.file} ↗</a></p>
+          <details className="packet" key={reviewed.pdf.url} open={file?true:undefined}>
+            <summary>Сверить чертёж и распознанные поля</summary>
+            <DrawingEvidence drawing={reviewed.result} pdf={reviewed.pdf}/>
+          </details>
+          {!canDevelop&&<p className="message">Данных для чернового маршрута пока недостаточно. Выберите другой чертёж или PDF.</p>}
+        </div>:(drawing||file)&&<p role="status">Читаю чертёж…</p>}
+      <details className="packet"><summary>Условия заказа · необязательно</summary>
+        <p>Размер партии и его источник нужны для расчёта времени на деталь с учётом наладки. Для построения маршрута их можно оставить пустыми.</p>
         <div className="fields"><label>Размер партии, если известен<input type="number" min="1" step="1" value={batch} onChange={e=>setBatch(e.target.value)}/></label>
         <label>Основание партии<input required={!!batch} maxLength={400} value={basis} onChange={e=>setBasis(e.target.value)}/></label></div>
         <label>Дополнительные требования<textarea maxLength={2000} value={requirements} onChange={e=>setRequirements(e.target.value)}/></label>
+      </details>
+      <details className="packet"><summary>Сравнение и локальная модель · необязательно</summary>
+        <label>Критерий сравнения<select value={criterion} disabled={!!busy} onChange={e=>setCriterion(e.target.value)}>
+          <option value="">По профилю</option>{Object.entries(CRITERIA).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
         <label className="check"><input type="checkbox" checked={assist} onChange={e=>setAssist(e.target.checked)}/>Использовать настроенную локальную модель</label>
       </details>
-      <button className="btn primary" disabled={!!busy||!profile||(!drawing&&!file)}>Разработать техпроцесс</button>
+      <button className="btn primary" disabled={!!busy||!profile||!canDevelop}>Построить черновой маршрут</button>
     </form>}
     {current&&<>
       <section className="panel eng-summary">
@@ -196,16 +228,24 @@ export default function Engineering({drawings, initialDrawing, initialFile, acti
       {section==="route"&&<section className="panel">
         <h2>Предварительный маршрут</h2>{current.operations.map(o=><details key={o.id} className="packet">
           <summary>{o.number} · {o.title}</summary>
-          <p>Станок — {name(o.machine)}. Инструмент — {name(o.tool)}.</p>
+          <p>Станок — {name(o.machine)}{o.machine?" ("+o.machine_status+")":""}. Инструмент — {name(o.tool)}{o.tool?" ("+o.tool_status+")":""}.</p>
           <p>{o.needs} {o.invalidated}</p><p>Тшт {fmt(o.unit_min)} · Тпз {fmt(o.setup_min)} · Тшт-к {fmt(o.time?.t_unit_calc_min)} мин</p>
+          {(o.previous_machine||o.previous_tool)&&<p>Прежний выбор для повторной сверки: {name(o.previous_machine)} · {name(o.previous_tool)}.</p>}
           <Source data={o.source} pdf={pdf}/><Source data={o.machine?.source||o.machine} pdf={pdf}/><Source data={o.tool?.source} pdf={pdf}/>
           <p>{o.review_applies?"Сверено в исходном экспертном решении":"Назначение требует проверки"}</p>
+          {o.turning_scope&&<div className="packet">
+            <p>Для 010 проверьте привязку поверхности к переходу, паспорт станка, инструмент и источники режимов. Тпз требует отдельной карты наладки или замера.</p>
+            <Source data={o.turning_scope.surface_candidate?.source} pdf={pdf}/>
+            <Source data={o.turning_scope.variant_source} pdf={pdf}/>
+            {o.allowance_review&&<p>Проверка припуска — {fmt(o.allowance_review.min_mm_on_surface)}–{fmt(o.allowance_review.max_mm_on_surface)} мм на сторону. {o.allowance_review.note}</p>}
+            {o.time?.setup_source&&<p>Основание Тпз — {o.time.setup_source}.</p>}
+          </div>}
           <details><summary>Параметры расчёта</summary><ul>{Object.entries(o.parameters||{}).filter(([,v])=>v.value!==null).map(([k,v])=>
             <li key={k}>{labels[k]||k} — {String(v.value)}{v.source?" · "+v.source:""}</li>)}</ul></details>
           <ul>{current.recommendations.filter(r=>r.operation===o.id).map((r,i)=><li key={i}>
             <strong>{r.decision}</strong> · {r.origin==="genai_selection"?"GenAI":"Правила"}. {r.basis} {r.limits.join(" ")}</li>)}</ul>
           <p>Варианты станков — {o.equipment.map(name).join(", ")||"нет"}.</p>
-          <p>Варианты инструмента — {o.tools.map(name).join(", ")||"нет"}.</p>
+          <p>Совпадения по типу инструмента — {o.tools.map(name).join(", ")||"нет классифицированных кандидатов"}. Снимок склада не подтверждает текущее наличие.</p>
         </details>)}
         {Object.keys(current.allowances).length>0&&<details className="packet"><summary>Расчёты припуска</summary><ul>
           {Object.entries(current.allowances).map(([k,v])=><li key={k}>{k} · {v.result?

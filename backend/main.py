@@ -13,6 +13,7 @@ from .sources import ROOT, bundle, resolve_files, get_id, read_pdf, TECH_PDF
 from .engine import RULES, analyze_drawing, stock_candidates
 from .calc import AllowanceInput, TurningInput, NormInput, allowance, turning, norm, DEMO
 from .export import route_workbook
+from .turn_review import TurnEvidence, scope_times
 from .public_norms import PublicInput, public_estimate, example, CATALOG
 
 app=FastAPI(title="TechnoAI • локальный помощник технолога",docs_url=None,redoc_url=None)
@@ -44,6 +45,7 @@ class DraftInput(BaseModel):
     calculation:TurningInput|None=None
     norm:NormInput|None=None
     public:PublicInput|None=None
+    turn_evidence:TurnEvidence|None=None
     source_revision:str|None=Field(default=None,max_length=64)
 
 def get_project(doc_id):
@@ -56,7 +58,7 @@ def doc_fingerprint(d,data):
     rule_hash=sha256(json.dumps(RULES,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
     return sha256(f'{d["sha256"]}:{data["source_version"]}:{rule_hash}:{CATALOG["version"]}:time-v2'.encode()).hexdigest()
 
-def drafts(doc_id, d, data):
+def drafts(doc_id, d, data, route=None):
     if not DB.exists(): return {}
     fingerprint=doc_fingerprint(d,data)
     with sqlite3.connect(DB) as con:
@@ -70,6 +72,15 @@ def drafts(doc_id, d, data):
     for k,v,u,sig in rows:
         rec={**json.loads(v),"updated":u,"stale":sig!=fingerprint}
         if k not in out or (out[k]["stale"] and not rec["stale"]):out[k]=rec
+    if out:
+        route = route or analyze_drawing(d,data)
+        for op in route["operations"]:
+            rec = out.get(op["id"])
+            if not rec or rec["stale"]:
+                continue
+            for field, kind in (("machine_key","equipment"),("tool_key","tools")):
+                if rec.get(field) and not any(r["key"]==rec[field] for r in op[kind]):
+                    rec.update(stale=True, recheck_reason="Прежний ресурс не проходит текущий отбор. Перепроверьте назначение.")
     return out
 
 @app.get("/api/health")
@@ -78,7 +89,7 @@ def health():
 
 def catalog_entry(doc,data):
     route=analyze_drawing(doc,data)
-    saved=drafts(doc["id"],doc,data)
+    saved=drafts(doc["id"],doc,data,route)
     ops={op["id"] for op in route["operations"]}
     active=[v for k,v in saved.items() if k in ops and not v["stale"]]
     stale=any(v["stale"] for v in saved.values())
@@ -87,6 +98,7 @@ def catalog_entry(doc,data):
     return {"id":doc["id"],"name":doc["name"],"title":route["title"],
             "material":next((f["value"] for f in route["facts"] if f["label"]=="Материал"),None),
             "variant":route["variant"]["variant"] if route["variant"] else None,
+            "figure":route["variant"]["figure"] if route["variant"] else None,
             "operations":len(ops),"checked":checked,"progress":progress}
 
 @app.get("/api/project")
@@ -100,7 +112,8 @@ def project():
 @app.get("/api/drawings/{doc_id}")
 def drawing(doc_id:str):
     d,data=get_project(doc_id)
-    return {**analyze_drawing(d,data),"source_revision":doc_fingerprint(d,data),"reviews":drafts(doc_id,d,data)}
+    route=analyze_drawing(d,data)
+    return {**route,"source_revision":doc_fingerprint(d,data),"reviews":drafts(doc_id,d,data,route)}
 
 def run_development(doc, data, options):
     revision = doc_fingerprint(doc, data)
@@ -203,6 +216,19 @@ def save_review(doc_id:str,user:DraftInput):
     DB.parent.mkdir(exist_ok=True)
     t=datetime.now(timezone.utc).isoformat()
     value={**user.model_dump(),"selected_machine":machine,"selected_tool":tool}
+    if op.get("turning_scope") and user.calculation:
+        value["calculation"]=user.calculation.model_dump(exclude_unset=True)
+    old=drafts(doc_id,d,data,route).get(user.operation)
+    if old and not old["stale"] and (old.get("machine_key"),old.get("tool_key"))!=(user.machine_key,user.tool_key):
+        for field in ("calculation","norm","public"):
+            if value[field] and value[field]==old.get(field):
+                value[field]=None
+                value["checked"]=False
+                value["recheck_reason"]="Ресурс изменился. Прежнее время требует повторной сверки."
+        if value["turn_evidence"] and value["turn_evidence"]==old.get("turn_evidence"):
+            value["turn_evidence"]=None
+            value["checked"]=False
+            value["recheck_reason"]="Ресурс изменился. Перепроверьте исходные данные перехода."
     with sqlite3.connect(DB) as con:
         con.execute("CREATE TABLE IF NOT EXISTS draft (document TEXT, signature TEXT, operation TEXT, content TEXT, updated TEXT, PRIMARY KEY(document, signature, operation))")
         con.execute("INSERT OR REPLACE INTO draft VALUES (?,?,?,?,?)",
@@ -217,7 +243,15 @@ def xlsx_export(doc_id:str):
     calcs={k:turning(TurningInput(**v["calculation"])) for k,v in current.items() if v.get("calculation")}
     calcs.update({k:norm(NormInput(**v["norm"])) for k,v in current.items() if v.get("norm")})
     calcs.update({k:public_estimate(PublicInput(**v["public"])) for k,v in current.items() if v.get("public")})
-    body=route_workbook(analyze_drawing(d,data),reviews,calcs,data["task"])
+    route=analyze_drawing(d,data)
+    for op in route["operations"]:
+        key=op["id"]
+        if op.get("turning_scope") and key in calcs:
+            review=current[key]
+            method=next(k for k in ("calculation","norm","public") if review.get(k))
+            result=calcs[key]
+            calcs[key]=scope_times(result,review[method],review,method)
+    body=route_workbook(route,reviews,calcs,data["task"])
     return Response(body,media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition":"attachment; filename=TechnoAI-route-draft.xlsx"})
 

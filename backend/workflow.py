@@ -12,10 +12,11 @@ from uuid import uuid4
 
 from . import project_store as store
 from .assistant import run_assistance
-from .export import cursor, xlsx
+from .export import cursor, turning_evidence_rows, xlsx
 from .orchestrator import CHECK, NEED, develop, preset_revision
 from .production import Answers, DevelopmentInput, PRESET_ID
 from .profiles import Criteria, ProfileInput, builtin_profiles, configured, export_profile, profile_data, write_json
+from .engine import RESOURCE_POLICY
 
 router = APIRouter(prefix="/api/project")
 Key = Annotated[str, Field(min_length=1, max_length=64)]
@@ -132,7 +133,7 @@ def current_source(doc, data, profile):
         task = data["task"]
         source = write_json({"task": task["paragraphs"], "file": task["file"]})
         data = {**data, "source_version": sha256(source.encode()).hexdigest()}
-    return main.doc_fingerprint(doc, data)
+    return sha256(f"{main.doc_fingerprint(doc,data)}:{RESOURCE_POLICY}".encode()).hexdigest()
 
 
 def render(doc, data, profile, config, *, assist=False):
@@ -145,6 +146,7 @@ def render(doc, data, profile, config, *, assist=False):
     revision = current_source(doc, data, profile)
     output = develop(doc, effective, config["reviews"], revision, args, short_preset(profile))
     output["preset_revision"] = preset_revision(profile["id"], profile)
+    output["resource_policy"] = RESOURCE_POLICY
     output["order_requirements"] = config["requirements"]
     for op in output["operations"]:
         key = op["id"]
@@ -156,12 +158,9 @@ def render(doc, data, profile, config, *, assist=False):
             preferred = config["assignments"].get(key) if kind == "equipment" else None
             candidates = op[kind]
             desired = preferred or (confirmed["key"] if confirmed else None)
-            choice = next((r for r in candidates if r["key"] == desired), candidates[0] if candidates else None)
-            # Retain an explicit review binding if it fell outside the first page of the candidate list.
-            if (confirmed and not preferred and confirmed["key"] not in config["excluded"][kind]
-                    and not any(r["key"] == confirmed["key"] for r in candidates)):
-                choice = confirmed
+            choice = next((r for r in candidates if r["key"] == desired), None)
             op[field] = choice
+            op[field+"_status"] = ("выбран для сравнения" if preferred else "сверено инженером") if choice else "не назначен"
         if key in config["invalidated"]:
             op["invalidated"] = config["invalidated"][key]
             output["questions"].append({"id": "recheck." + key, "status": CHECK, "fields": [],
@@ -183,10 +182,8 @@ def render(doc, data, profile, config, *, assist=False):
 def alternatives(result):
     options = []
     for op in result["operations"]:
-        if not op["machine"]:
-            continue
         for machine in op["equipment"]:
-            if machine["key"] == op["machine"]["key"]:
+            if machine["key"] == (op["machine"] or {}).get("key"):
                 continue
             options.append({"operation": op["id"], "number": op["number"], "machine": machine,
                             "previous": op["machine"], "status": CHECK,
@@ -203,7 +200,7 @@ def comparison(result, criterion):
     comparable = complete and len(batches) == 1 and None not in batches
     criteria = {
         "balanced": {"available": True, "note": "Сопоставьте операции, покрытие расчётов и пробелы."},
-        "resources": {"available": any((o["machine"] or {}).get("availability") == "available" for o in ops),
+        "resources": {"available": any(m.get("availability")=="available" for o in ops for m in o["equipment"]),
                       "note": "Учитываются только явно доступные станки."},
         "constraints": {"available": True, "note": "Сопоставьте известные ограничения и нерешённые вопросы."},
         "time": {"available": comparable, "note": "Требуются расчёты всех операций на одну партию."},
@@ -211,8 +208,8 @@ def comparison(result, criterion):
         "setups": {"available": False, "note": "Нет полной ведомости установов."},
     }
     return {"criterion": criterion, "criteria": criteria, "operations": len(ops),
-            "with_candidate": sum(o["machine"] is not None for o in ops),
-            "available_machines": sum((o["machine"] or {}).get("availability") == "available" for o in ops),
+            "with_candidate": sum(bool(o["equipment"]) for o in ops),
+            "available_machines": sum(any(m.get("availability")=="available" for m in o["equipment"]) for o in ops),
             "calculated": sum(o["unit_min"] is not None for o in ops),
             "batch": next(iter(batches)) if comparable else None,
             "time": sum(o["time"]["t_unit_calc_min"] for o in ops) if comparable else None}
@@ -266,7 +263,25 @@ def upload_work(options: str = Form(...), file: UploadFile = File(...)):
 @router.get("/work/{key}")
 def open_work(key: str, version: int | None = None):
     result = store.record(main.DB, key, version)
+    present_legacy(result["result"])
     return {**result, "history": store.history(main.DB, key)}
+
+
+def present_legacy(result):
+    if result.get("resource_policy")==RESOURCE_POLICY:
+        return
+    result["issues"].append("Версия сохранена до обновления правил подбора. Пересчитайте для сверки ресурсов и времени.")
+    for op in result["operations"]:
+        review=op.get("review") or {}
+        if review.get("checked"):
+            op["previous_machine"]=review.get("selected_machine")
+            op["previous_tool"]=review.get("selected_tool")
+        op.update(machine=None,tool=None,equipment=[],tools=[],unit_min=None,setup_min=None,
+                  time=None,cutting=None,review_applies=False,invalidated="Ресурсы и время требуют повторной сверки.")
+    result["alternatives"]=[]
+    result["recommendations"]=[r for r in result["recommendations"] if r["target"] not in ("equipment","tools")]
+    result["summary"].update(with_unit_time=0,with_setup_time=0)
+    result["comparison"]=comparison(result,result["comparison"]["criterion"])
 
 
 @router.get("/work/{key}/pdf")
@@ -350,6 +365,7 @@ def simulate(key, request):
              or current_source(doc, data, profile) != result["source_revision"])
     old_operations = {o["id"]: o for o in result["operations"]}
     if reset:
+        present_legacy(result)
         config.update(profile_id=profile["id"], excluded={"equipment": [], "tools": []}, assignments={})
         config["answers"].pop("allowances", None)
         config["answers"].pop("blank", None)
@@ -432,20 +448,31 @@ def project_workbook(record):
               ["Заготовка", (result["blank"] or {}).get("title")],
               ["Требования заказа", result["order_requirements"]],
               ["Режим модели", result["genai"]["status"]]]
-    route = [["№", "Операция", "Кандидат станка", "Кандидат инструмента", "Тшт", "Тпз", "Тшт-к",
+    route = [["№", "Операция", "Выбранный станок", "Выбранный инструмент", "Тшт", "Тпз", "Тшт-к",
               "Ограничение или статус", "Источник станка", "Источник инструмента", "Подтверждение инженера"]]
     for o in result["operations"]:
         machine, tool = o["machine"] or {}, o["tool"] or {}
-        route.append([o["number"], o["title"], machine.get("name", machine.get("excerpt")), tool.get("name"),
-                      o["unit_min"], o["setup_min"], (o["time"] or {}).get("t_unit_calc_min"),
-                      o.get("invalidated") or "Требует проверки", cursor(machine.get("source") or machine) if machine else "",
+        duration=o["time"] or {}
+        status=o.get("invalidated") or "Требует проверки"
+        if o.get("turning_scope") and duration.get("t_setup_min") is None:
+            status += " · Тпз не подтверждено"
+        if o.get("turning_scope") and o["unit_min"] is None:
+            status += " · Тшт не подтверждено"
+        route.append([o["number"], o["title"], machine.get("name", machine.get("excerpt","Не назначен")), tool.get("name","Не назначен"),
+                      o["unit_min"], o["setup_min"], duration.get("t_unit_calc_min"),
+                      status+" · Станок: "+o.get("machine_status","не назначен"), cursor(machine.get("source") or machine) if machine else "",
                       cursor(tool.get("source")) if tool else "",
                       "Сверено в исходном экспертном решении" if o.get("review_applies") else "Не подтверждено"])
     notes = [["ID", "Статус", "Замечание"]] + [[q["id"], q["status"], q["message"]] for q in result["questions"]]
     basis = [["Назначение", "Решение", "Основание", "Источники", "Ограничения", "Статус"]] + [
         [r["target"], r["decision"], r["basis"], " / ".join(cursor(s) if isinstance(s, dict) else s for s in r["sources"]),
          " / ".join(r["limits"]), r["status"]] for r in result["recommendations"]]
-    return xlsx([("Проект", header), ("Маршрут", route), ("Вопросы", notes), ("Обоснования", basis)])
+    sheets=[("Проект",header),("Маршрут",route),("Вопросы",notes),("Обоснования",basis)]
+    for o in result["operations"]:
+        if o.get("turning_scope"):
+            rows=turning_evidence_rows(o,o["review"] or {},o["time"] or {})
+            sheets.append(("Входы 010",[["Операция","Сведение","Значение","Основание"]]+rows))
+    return xlsx(sheets)
 
 
 # The application also imports this router. Resolve its shared database and source

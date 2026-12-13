@@ -40,12 +40,33 @@ def cursor(src):
     if not src: return ""
     return " • ".join(str(x) for x in (src["file"],f'стр. {src["page"]}' if src.get("page") else None,src.get("section"),src.get("excerpt")) if x)
 
+def turning_evidence_rows(op, review, calc):
+    scope=op["turning_scope"]
+    evidence=review.get("turn_evidence") or {}
+    surface=scope["surface_candidate"] or {}
+    rows=[["010","Выноска-кандидат",surface.get("value"),cursor(surface.get("source"))],
+          ["010","Исполнение по ТЗ",None,cursor(scope["variant_source"])]]
+    rows.extend(["010","Методика",None,cursor(source)] for source in scope["methods"])
+    for key,label,source in (
+        ("surface","Поверхность",evidence.get("geometry_source")),
+        ("transition","Переход и установ",evidence.get("geometry_source")),
+        ("resource_source","Паспорт и применимость инструмента",None),
+        ("setup_source","Отдельное основание Тпз",None),
+    ):
+        confirmed=evidence.get(key) if review.get("checked") and not review.get("stale") else None
+        rows.append(["010",label,confirmed,"Не подтверждено" if not confirmed else source])
+    rows.extend(["010","Нужно подтвердить",label,None] for label in calc.get("scope_missing",[]))
+    return rows
+
 def route_workbook(route, draft, calculations, task):
     rows=[["№","Операция","Статус","Кандидаты оборудования (источник)","Кандидаты инструмента (источник)","Что проверить","Тшт, мин","Тпз, мин / партия","Тшт-к, мин","Заметка инженера","Расчёт","Выбранный станок","Выбранный инструмент","Установы и переходы","Сверено инженером"]]
     for op in route["operations"]:
         n=draft.get(op["id"],{})
         calc=calculations.get(op["id"],{})
         status="Источники изменились, нужна повторная проверка" if n.get("stale") else "Не для производства"
+        if op.get("turning_scope"):
+            status += " · Тшт не подтверждено" if calc.get("t_unit_min") is None else ""
+            status += " · Тпз не подтверждено" if calc.get("t_setup_min") is None else ""
         if n.get("stale"): n={}
         rows.append([op["number"],op["title"],status,
                      "\n".join(cursor(x) for x in op["equipment"]),
@@ -60,8 +81,13 @@ def route_workbook(route, draft, calculations, task):
                ["Остатки инструмента",route["stock_date"],None,"Снимок, не подтверждение текущего наличия"]]
     detail.extend([["Ограничение",v] for v in route["issues"]])
     times=[["Операция","Исходный параметр","Значение","Основание"]]
+    for op in route["operations"]:
+        if op.get("turning_scope"):
+            times.extend(turning_evidence_rows(op,draft.get(op["id"],{}),calculations.get(op["id"],{})))
     for key,c in calculations.items():
         times+= [[key, "Формула / методика",c["method"],c["label"]]]
+        if c.get("setup_source"):
+            times.append([key,"Основание Тпз",None,c["setup_source"]])
         if c.get("source_url"):
             times.append([key,"Публичный источник",c["source_url"],"Справочная оценка, не заводская карта."])
         times+= [[key,"Карта "+q["card"],q["position"],q["detail"]] for q in c.get("basis",[])]

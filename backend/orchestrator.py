@@ -9,6 +9,7 @@ from . import engine
 from .calc import AllowanceInput, NormInput, TurningInput, allowance, norm, spindle_speeds, turning
 from .production import PRESETS, DevelopmentInput
 from .public_norms import PublicInput, public_estimate
+from .turn_review import scope_times, reviewed_allowance
 
 WAIT = "ожидает выполнения"
 DONE = "выполнено"
@@ -191,12 +192,16 @@ class Development:
             op.update(origin="rule", status=SUGGEST, rule=f"rules.json#stages/{key}",
                       review=review, selected_machine=None, selected_tool=None,
                       time=None, cutting=None, parameters={})
+            if key=="turn" and (scope:=engine.turning_scope(self.features,self.data)):
+                op["turning_scope"]=scope
             if review:
                 op["review"] = {**review, "origin": "engineer", "source": review["updated"],
                                 "status": DONE if review["checked"] else CHECK}
                 if review["checked"]:
                     op["selected_machine"] = review["selected_machine"]
                     op["selected_tool"] = review["selected_tool"]
+                if op.get("turning_scope"):
+                    op["allowance_review"] = reviewed_allowance(review)
             self.ops.append(op)
         if self.ops:
             self.result["recommendations"].append({
@@ -210,6 +215,9 @@ class Development:
                 return DONE
             if kind == "tools" and key == "blank" and self.features.get("blank_method") == "forging":
                 self.ask("tools.blank", "Уточните оснастку для ковки. Каталог подбора оснастки не подключён.")
+                return NEED
+            if kind=="tools" and key=="blank" and self.features["casting"]:
+                self.ask("tools.blank","Для получения отливки инструмент не подобран. Уточните оснастку литейного участка.")
                 return NEED
             candidates = (engine.equipment_for(key, self.features, self.data)
                           if kind == "equipment" else engine.tools_for(key, self.data))
@@ -368,7 +376,24 @@ class Development:
                 self.ask(f"operations.{key}.{method}.time",
                          f"{op['number']} · Дополните исходные данные для нормы времени.", missing)
             if result is None:
+                if op.get("turning_scope"):
+                    blocked=scope_times({},inputs,op.get("review"),method)
+                    self.ask("turn.evidence","Для 010 не подтверждены входы перехода и нормы.",blocked["scope_missing"])
+                    self.ask("turn.setup_source","Укажите отдельное основание Тпз: карту наладки или подтверждённый замер.")
                 return NEED
+            if op.get("turning_scope"):
+                review=op["review"] or {}
+                saved=review.get(method) or {}
+                setup_review=review if inputs.get("setup_min")==saved.get("setup_min") else {}
+                if any(inputs.get(k)!=saved.get(k) for k in set(inputs)|set(saved) if k not in ("batch","demo")):
+                    review={}
+                result=scope_times(result,inputs,review,method,setup_review=setup_review)
+                if result["scope_missing"]:
+                    self.ask("turn.evidence","Для 010 не подтверждены входы перехода и нормы.",result["scope_missing"])
+                    if op["cutting"]:
+                        op["cutting"]["t0_min"]=None
+                if result["t_setup_min"] is None:
+                    self.ask("turn.setup_source","Укажите отдельное основание Тпз: карту наладки или подтверждённый замер.")
             op["time"] = {**result, "inputs": inputs, "origin": "calculation",
                           "source": result["method"], "status": CHECK}
             op["unit_min"], op["setup_min"] = result["t_unit_min"], result["t_setup_min"]

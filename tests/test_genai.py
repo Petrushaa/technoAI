@@ -9,7 +9,7 @@ from backend import assistant, main, model_provider
 from backend.genai_demo import run_demo, synthetic_project
 from backend.model_provider import ModelError, Reply
 from backend.production import PRESET_ID, PRESETS
-from test_development import TURN, operation, path, run
+from test_development import TURN, operation, path, run, save_scoped_turn
 
 
 class ScriptedModel:
@@ -209,8 +209,7 @@ def test_ollama_transport_no_redirects_and_tool_response(monkeypatch):
 
 
 def test_answers_recalculate_without_changing_review_and_preset_revision(client, monkeypatch):
-    assert client.post(path() + "/review", json={"operation": "turn", "calculation": TURN,
-                                                "checked": True}).status_code == 200
+    save_scoped_turn(client)
     before = main.DB.read_bytes()
     base = run(client)
     cleared = run(client, source_revision=base["source_revision"], preset_revision=base["preset_revision"],

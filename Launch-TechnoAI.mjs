@@ -17,6 +17,7 @@ if(wp===ap)throw new Error("Web and API ports must differ.");
 const origin="http://127.0.0.1:"+wp, api="http://127.0.0.1:"+ap+"/api/health";
 const services=[];
 const browserTest=process.argv.includes("--browser-test");
+const emptyTest=browserTest&&process.env.TECHNOAI_TEST_EMPTY==="1";
 const verify=browserTest||process.argv.includes("--verify");
 const noBrowser=verify||process.argv.includes("--no-browser");
 const env={...process.env,NEXT_TELEMETRY_DISABLED:"1",TECHNOAI_API_PORT:String(ap),TECHNOAI_WEB_PORT:String(wp)};
@@ -55,9 +56,9 @@ process.on("SIGINT",()=>{stop(0);process.exit(0);});
 process.on("SIGTERM",()=>{stop(0);process.exit(0);});
 try{
   if(!existsSync(next))throw new Error("Missing Next.js dependencies. See README.md.");
-  if(browserTest&&env.TECHNOAI_TEST_ENGINEERING==="1"){
+  if(browserTest&&(env.TECHNOAI_TEST_ENGINEERING==="1"||emptyTest)){
     if(!env.TECHNOAI_REVIEW_DB||existsSync(env.TECHNOAI_REVIEW_DB)||await busy(ap)||await busy(wp)){
-      throw new Error("Engineering browser test requires a new database path and free web/API ports.");
+      throw new Error("Isolated browser tests require a new database path and free web/API ports.");
     }
   }
   if(!(await health(api))){
@@ -78,6 +79,8 @@ try{
     const result=await fetch(origin+"/backend/project",{signal:AbortSignal.timeout(30000)});
     if(!result.ok)throw new Error("Project API unavailable");
     const project=await result.json();
+    if(emptyTest&&project.drawings.length!==0)throw new Error("Expected an empty catalog");
+    if(!emptyTest){
     if(project.drawings.length<1)throw new Error("No drawings loaded");
     const first=project.drawings[0].id;
     const pdf=await fetch(origin+"/backend/source/"+first,{headers:{Range:"bytes=0-4"}});
@@ -92,6 +95,7 @@ try{
     const upload=await fetch(origin+"/backend/drawings/upload",{method:"POST",body:form,signal:AbortSignal.timeout(15000)});
     if(!upload.ok||!(await upload.json()).temporary)throw new Error("PDF upload through Next.js failed");
     console.log("LAUNCH_OK: "+project.drawings.length+" drawings, "+project.files.length+" files; PDF range, PDF upload and XLSX OK");
+    }
     if(browserTest){
       const worker=spawn(process.execPath,["tests/browser_smoke.mjs"],{cwd:root,env,stdio:"inherit",windowsHide:true});
       const result=await new Promise(resolve=>{

@@ -174,6 +174,8 @@ class Toolbox:
                                        params.get("machine_max_rpm"))
             return {**op["cutting"], "rpm_theoretical": rpm, "rpm_upper_bound": upper}
         if name == "time_norm" and op["time"]:
+            if op.get("turning_scope"):
+                return {"result": op["time"], "status": CHECK}
             raw = op["time"]["inputs"]
             if op["method"] == "public":
                 result = public_estimate(PublicInput(**raw))

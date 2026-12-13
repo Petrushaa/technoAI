@@ -2,7 +2,7 @@
 import {useEffect,useRef,useState} from "react";
 import ReferenceCalc from "./reference-calc";
 import Engineering from "./engineering";
-import {Icon,Badge,PartCatalog,PdfView,SourceDrawer,ExportPreview} from "./workspace-parts";
+import {Icon,Badge,PartCatalog,DrawingEvidence,SourceDrawer,ExportPreview} from "./workspace-parts";
 
 const API="/backend";
 const nf=new Intl.NumberFormat("ru",{maximumFractionDigits:4});
@@ -36,9 +36,33 @@ function Inputs({fields,form,setForm}) {
   return <div className="fields">{fields.map(([id,label])=><label key={id}>{label}<input type="number" step={["passes","batch"].includes(id)?1:"any"} min="0" value={form[id]??""} onChange={e=>setForm(v=>({...v,[id]:e.target.value}))}/></label>)}</div>;
 }
 
+function TurnAllowance({value,onChange,post}) {
+  const [form,setForm]=useState(value||{}),[result,setResult]=useState(null),[error,setError]=useState("");
+  function edit(update){
+    setError("");setResult(null);setForm(update);
+    if(value)onChange(null);
+  }
+  async function check(){
+    const body={kind:"external",input_source:form.input_source?.trim()||""};
+    for(const [key] of allowFields)body[key]=Number(form[key]);
+    if(!body.input_source||allowFields.some(([key])=>!(body[key]>0))){
+      setError("Укажите четыре предельных размера и источник.");return;
+    }
+    try {const result=await post("/calc/allowance",body);setResult(result);setError("");onChange(body);}
+    catch(e){setError(e.message);}
+  }
+  return <div>
+    <Inputs fields={allowFields} form={form} setForm={edit}/>
+    <label>Источник размеров<input maxLength={400} value={form.input_source||""} onChange={e=>edit({...form,input_source:e.target.value})}/></label>
+    <button className="btn" type="button" onClick={check}>Проверить припуск перехода</button>
+    {error&&<p role="alert">{error}</p>}
+    {result&&<p role="status">{num(result.min_mm_on_surface)}–{num(result.max_mm_on_surface)} мм на сторону. {result.note}</p>}
+  </div>;
+}
+
 export default function Home() {
   const [workId,setWorkId]=useState(null), [workInput,setWorkInput]=useState({});
-  const workGuard=useRef(null), uploadedFile=useRef(null);
+  const workGuard=useRef(null), uploadedFile=useRef(null), turnInputEpoch=useRef(0);
   const [project,setProject]=useState(null), [route,setRoute]=useState(null), [loading,setLoading]=useState(true);
   const [err,setErr]=useState(""), [status,setStatus]=useState("");
   const [catalogQuery,setCatalogQuery]=useState(""),[catalogPhase,setCatalogPhase]=useState("all");
@@ -55,6 +79,7 @@ export default function Home() {
   const requestId=useRef(0), operationEpoch=useRef(0), uploadedURL=useRef(null);
   const renderEpoch=operationEpoch.current;
   const ops=route?.operations||[], opIndex=ops.findIndex(x=>x.id===opId), op=ops[opIndex];
+  const scoped=Boolean(op?.turning_scope);
   const reviews=route?.reviews||{};
   const isReviewed=id=>reviews[id]?.checked&&!reviews[id].stale;
   const reviewedCount=ops.filter(o=>isReviewed(o.id)).length;
@@ -74,7 +99,8 @@ export default function Home() {
     setDirty(false);setPendingCalc(false);setPublicDraft(null);
     setNote(d.note||"");setChecked(Boolean(d.checked));
     setMachineKey(d.machine_key||"");setToolKey(d.tool_key||"");setTransitions(d.transitions||"");
-    setTurn(null);setForm(d.calculation||{passes:1});setNormForm(d.norm||{});setNormResult(null);setStatus("");
+    setTurn(null);setForm({...d.calculation|| (op?.turning_scope?{}:{passes:1}), evidence:d.turn_evidence||{}});
+    setNormForm(d.norm||{});setNormResult(null);setStatus("");
   },[route?.id,route?.source_revision,opId]);
   const currentReview=route?.reviews?.[opId]?.stale?{}:route?.reviews?.[opId]||{};
   const unsaved=Boolean(tab==="route"&&op&&(dirty||pendingCalc||note!==(currentReview.note||"")||
@@ -111,9 +137,9 @@ export default function Home() {
     const src=route?.temporary&&s.file_id===route.id?uploadedURL.current:API+"/source/"+s.file_id;
     setPreview({title:s.file,url:src+"#page="+(s.page||1),excerpt:s.excerpt});setSourceOpen(true);
   }
-  function display(d,url){
+  function display(d,url,showDrawing=false){
     operationEpoch.current++;setOperationStage("setup");setRoute(d);setOpId(d.operations[0]?.id||"");setTab("route");
-    setCardTab(d.temporary||viewedDrawings[d.id]===d.source_revision?"route":"drawing");setSourceOpen(false);setExportOpen(false);
+    setCardTab(!showDrawing&&!d.temporary&&viewedDrawings[d.id]===d.source_revision?"route":"drawing");setSourceOpen(false);setExportOpen(false);
     setPreview({title:d.file,url:url+"#page=1",excerpt:null});
   }
   function showDraftRoute(){
@@ -121,10 +147,10 @@ export default function Home() {
     setCardTab("route");
     requestAnimationFrame(()=>document.querySelector('[data-card-tab="route"]')?.focus());
   }
-  async function choose(id) {
+  async function choose(id,showDrawing=false) {
     const mine=++requestId.current;
     setLoading(true);setErr("");setStatus("");
-    try{const d=await req("/drawings/"+id);if(mine!==requestId.current)return;display(d,API+"/source/"+id);}
+    try{const d=await req("/drawings/"+id);if(mine!==requestId.current)return;display(d,API+"/source/"+id,showDrawing);}
     catch(e){if(mine===requestId.current)setErr(e.message);}
     finally{if(mine===requestId.current)setLoading(false);}
   }
@@ -147,12 +173,37 @@ export default function Home() {
     try{await run()}catch(e){setErr(e.message)}
   }
   const missingTurn=turnFields.slice(0,4).filter(([id])=>!(Number(form[id])>0)).map(([,label])=>label);
+  const evidence=form.evidence||{};
+  const evidenceFields=[["surface","Поверхность по исполнению 00, рис. 1"],["transition","Установ, базы и переход"],
+    ["geometry_source","Источник привязки поверхности и перехода"],["resource_source","Паспорт станка и основание применимости инструмента"]];
+  const scopeGaps=scoped?[
+    ...evidenceFields.filter(([id])=>!evidence[id]?.trim()).map(([,label])=>label),
+    ...turnFields.slice(0,10).filter(([id])=>form[id]==null||form[id]==="").map(([,label])=>label),
+    ...(!form.input_source?.trim()?["Источник режимов и составляющих Тшт"]:[]),
+    ...(!machineKey||!toolKey?["Выбор станка и инструмента"]:[]),
+  ]:[];
+  function editEvidence(key,val){
+    turnInputEpoch.current++;setChecked(false);
+    setTurn(null);setDirty(true);setForm(v=>({...v,evidence:{...v.evidence,[key]:val}}));
+  }
+  function editTurn(update){
+    turnInputEpoch.current++;
+    if(scoped)setChecked(false);
+    setTurn(null);setDirty(true);setForm(update);
+  }
+  function selectResource(setter,val){
+    turnInputEpoch.current++;
+    setter(val);setChecked(false);setTurn(null);setPendingCalc(false);setNormResult(null);setPublicDraft(null);
+    if(scoped)setForm(v=>({...v,evidence:{...v.evidence,resource_source:"",setup_source:""}}));
+  }
   const calculate=()=>action(async ()=>{
     if(missingTurn.length)return;
     const epoch=operationEpoch.current;
+    const revision=turnInputEpoch.current;
     const params={...fieldObject(form,turnFields),input_source:form.input_source||""};
+    if(scoped&&!evidence.setup_source?.trim())delete params.setup_min;
     const computed=await post("/calc/turn",params);
-    if(epoch!==operationEpoch.current)return;
+    if(epoch!==operationEpoch.current||revision!==turnInputEpoch.current)return;
     setNormResult(null);setPublicDraft(null);setTurn(computed);setDirty(false);setPendingCalc(true);
   });
   const computeNorm=()=>action(async()=>{
@@ -170,12 +221,14 @@ export default function Home() {
     const old=route.reviews?.[operation];
     const current=old?.stale?{}:old||{};
     const payload={operation,note,checked,transitions,machine_key:machineKey||null,tool_key:toolKey||null,source_revision:route.source_revision};
+    const changedResources=(current.machine_key||"")!==machineKey||(current.tool_key||"")!==toolKey;
+    if(scoped)payload.turn_evidence=evidence;
     if(publicDraft)payload.public=publicDraft.inputs;
     else if(normResult)payload.norm=normResult.inputs;
     else if(turn&&!turn.inputs.demo)payload.calculation=turn.inputs;
-    else if(current.public)payload.public=current.public;
-    else if(current.norm)payload.norm=current.norm;
-    else if(current.calculation)payload.calculation=current.calculation;
+    else if(!changedResources&&current.public)payload.public=current.public;
+    else if(!changedResources&&current.norm)payload.norm=current.norm;
+    else if(!changedResources&&current.calculation)payload.calculation=current.calculation;
     setSaving(true);
     let saved;
     try{saved=await post("/drawings/"+id+"/review",payload);}
@@ -188,7 +241,8 @@ export default function Home() {
     setRoute(d=>d?.id===id?{...d,reviews:{...d.reviews,[operation]:saved}}:d);
     if(epoch!==operationEpoch.current)return;
     setPendingCalc(false);
-    setStatus((payload.calculation||payload.norm||payload.public)?"Проверка операции и расчёт сохранены.":turn?.inputs.demo?"Проверка сохранена. Учебный расчёт не добавлен в маршрут.":"Проверка операции сохранена.");
+    setChecked(saved.checked);
+    setStatus(saved.recheck_reason||((saved.calculation||saved.norm||saved.public)?"Проверка операции и исходные данные сохранены.":turn?.inputs.demo?"Проверка сохранена. Учебный расчёт не добавлен в маршрут.":"Проверка операции сохранена."));
   });
   function search(e){e.preventDefault();action(async ()=>setStock(await req("/stock?q="+encodeURIComponent(stockQuery.trim()))));}
   const nav=[["catalog","Детали"],["engineering","Разработка"],["inputs","ТЗ и источники"],["stock","Склад"],["allow","Припуск"],["norms","Справочные нормы"]];
@@ -196,7 +250,7 @@ export default function Home() {
     navigate("engineering",route?.temporary?{file:uploadedFile.current}:{drawing:route?.id});
   }
   const activeSection=tab==="route"?"catalog":tab;
-  const heading=tab==="route"?route?.title||"Карточка детали":nav.find(([id])=>id===tab)?.[1];
+  const heading=tab==="route"?(route?.temporary?route.drawing_fields?.name?.value||"Загруженный чертёж":route?.title||"Карточка детали"):nav.find(([id])=>id===tab)?.[1];
   const subtitle={catalog:"Выберите деталь, чтобы открыть чертёж и маршрут обработки.",
     inputs:"Техническое задание и комплект материалов проекта.",stock:"Поиск по снимку склада инструмента.",
     allow:"Сравнение предельных размеров до и после перехода.",norms:"Справочная оценка с указанием карт и условий применения."};
@@ -232,13 +286,14 @@ export default function Home() {
             <div className="page-title"><h1>{heading}</h1>
               {tab==="route"?<p>{route?.file} {route?.variant&&<span className="metadata"> · Исполнение {route.variant.variant}, рис. {route.variant.figure}</span>}</p>:<p>{subtitle[tab]}</p>}
             </div>
-            {tab==="catalog"&&<label className="upload btn primary"><Icon name="upload" /> Открыть PDF<input type="file" accept=".pdf,application/pdf" aria-label="Открыть другой PDF" onChange={upload}/></label>}
+            {tab==="catalog"&&<label className="upload btn primary"><Icon name="upload" /> Загрузить чертёж PDF<input type="file" accept=".pdf,application/pdf" aria-label="Загрузить чертёж PDF" onChange={upload}/></label>}
             {tab==="route"&&route&&!route.temporary&&!loading&&<button type="button" className="btn export" onClick={()=>setExportOpen(true)}><Icon name="download"/>Выгрузка XLSX</button>}
           </header>
-          {err&&!(tab==="route"&&op&&cardTab==="route")&&<div role="alert" className="message error">{err} {!project&&<button className="btn" onClick={start}>Повторить</button>}</div>}
+          {err&&!(tab==="route"&&op&&cardTab==="route")&&!(tab==="catalog"&&!project)&&<div role="alert" className="message error">{err} {!project&&<button className="btn" onClick={start}>Повторить</button>}</div>}
           {status&&tab!=="route"&&<div role="status" className="message success">{status}</div>}
-          {tab==="catalog"&&<PartCatalog drawings={project?.drawings} query={catalogQuery} setQuery={setCatalogQuery} phase={catalogPhase} setPhase={setCatalogPhase} open={choose} loading={loading} error={err}/>}
-          {tab==="route"&&route&&<div className="card-tools"><button className="btn primary" onClick={beginEngineering}>Автоматическая разработка</button></div>}
+          {tab==="catalog"&&<PartCatalog drawings={project?.drawings} query={catalogQuery} setQuery={setCatalogQuery} phase={catalogPhase} setPhase={setCatalogPhase} open={choose}
+            loading={!project&&loading} error={!project&&err} retry={start} hasFiles={Boolean(project?.files?.length)}/>}
+          {tab==="route"&&route&&ops.length>0&&<div className="card-tools"><button className="btn" onClick={beginEngineering}>Условия разработки</button></div>}
           {tab==="engineering"&&project&&<Engineering drawings={project.drawings} initialDrawing={workInput.drawing}
             initialFile={workInput.file} activeId={workId} onActive={setWorkId} guard={workGuard}
             onExpert={choose} request={req} post={post}/>}
@@ -275,23 +330,19 @@ export default function Home() {
         </div>
         {route.temporary&&<p className="message">PDF открыт временно. Для сохранения замечаний добавьте чертёж в папку комплекта и обновите страницу.</p>}
         <nav className="part-tabs" aria-label="Вкладки детали">
-          <button type="button" data-card-tab="route" aria-pressed={cardTab==="route"} onClick={showDraftRoute}>Маршрут</button>
+          {ops.length>0&&<button type="button" data-card-tab="route" aria-pressed={cardTab==="route"} onClick={showDraftRoute}>Маршрут</button>}
           <button type="button" aria-pressed={cardTab==="drawing"} onClick={()=>setCardTab("drawing")}>Чертёж и факты</button>
         </nav>
         {cardTab==="drawing"&&<>
           <div className="next-action drawing-action">
             <div><h2>{route.variant?"Сверьте исполнение "+route.variant.variant:"Сверьте данные чертежа"}</h2>
             <p>{route.variant?"Сопоставьте рис. "+route.variant.figure+" с данными в карточке. Кнопка откроет список операций, но не отметит чертёж как проверенный.":"Сверьте материал и требования. Кнопка откроет предварительный список операций."}</p></div>
-            <button type="button" className="btn primary" onClick={showDraftRoute}>Открыть черновой маршрут <Icon name="arrow"/></button>
+            {ops.length>0&&<button type="button" className="btn primary" onClick={showDraftRoute}>Открыть черновой маршрут <Icon name="arrow"/></button>}
           </div>
-          <div className="drawing-layout">
-          <section className="panel preview"><h2>Чертёж</h2><PdfView data={ownPdf} large/></section>
-          <section className="panel"><h2>Что извлечено</h2>
-            <div className="facts">{route.facts.map(f=><div key={f.label}><span>{f.label}</span><strong>{f.value}</strong><Source data={f.source} onOpen={openSource}/>{f.review&&<small>{f.review}</small>}</div>)}</div>
-            {route.blank&&<div className="packet"><h3>{route.blank.title}</h3><p>{route.blank.source?.excerpt||"Подтверждённое ограничение по заготовке не найдено."}</p><Source data={route.blank.source} onOpen={openSource}/></div>}
-            {route.issues.map(i=><p key={i} className="subtle">• {i}</p>)}
-          </section>
-        </div></>}
+          <DrawingEvidence drawing={route} pdf={ownPdf} onSource={openSource} replacement={route.temporary&&
+            <label className="upload btn"><Icon name="upload"/>Загрузить другой PDF<input type="file" accept=".pdf,application/pdf"
+              aria-label="Загрузить другой PDF" disabled={loading} onChange={upload}/></label>}/>
+        </>}
         <div className="route-grid" hidden={cardTab!=="route"}>
           <section className="panel operations-panel"><div className="operations-head"><h2>Операции</h2><span className="count-chip">{ops.length}</span></div>
             {!!ops.length&&<label className="mobile-operation">Выбрать операцию
@@ -322,7 +373,9 @@ export default function Home() {
             </nav>
             {err&&<div role="alert" className="message error">{err}</div>}
             {status&&<div role="status" className="message success">{status}</div>}
-            {route.reviews?.[opId]?.stale&&<div className="message">Изменились источники или методика. Прежняя отметка и расчёт не используются в выгрузке.
+            {route.reviews?.[opId]?.stale&&<div className="message">{route.reviews[opId].recheck_reason||"Изменились источники или методика. Прежняя отметка и расчёт не используются в выгрузке."}
+              {route.reviews[opId].selected_machine&&<p>Прежний станок: {route.reviews[opId].selected_machine.excerpt}</p>}
+              {route.reviews[opId].selected_tool&&<p>Прежний инструмент: {route.reviews[opId].selected_tool.name}</p>}
               {route.reviews[opId].note&&<p>Прежняя заметка: {route.reviews[opId].note}</p>}</div>}
             <div className="operation-stage" id="op-setup" hidden={operationStage!=="setup"}>
             <p className="subtle">{op.needs}</p>
@@ -330,22 +383,41 @@ export default function Home() {
             <details className="candidates"><summary>Оборудование: кандидаты <span>{op.equipment.length}</span></summary>
             {op.equipment.length?<ul>{op.equipment.map((s,i)=><li key={i}>{s.excerpt}<br/><Source data={s} onOpen={openSource}/></li>)}</ul>:<p>Недостаточно данных для подбора.</p>}
             </details><details className="candidates"><summary>Инструмент: совпадения по типу <span>{op.tools.length}</span></summary>
-            {op.tools.length?<ul>{op.tools.map(t=><li key={t.sheet+t.row}>{t.name} · осталось {num(t.quantity)}<br/><Source data={t.source} onOpen={openSource}/></li>)}</ul>:<p>Совпадений для предварительного подбора нет.</p>}
+            {op.tools.length?<ul>{op.tools.map(t=><li key={t.key}>{t.name} · по снимку склада: {num(t.quantity)}<br/>{t.compatibility}<br/><Source data={t.source} onOpen={openSource}/></li>)}</ul>:<p>Подходящий тип инструмента не найден или не классифицирован. Уточните инструмент.</p>}
             </details>
+            <p className="subtle">Совпадение по виду не подтверждает применимость к переходу или текущую доступность. Назначение требует сверки инженером.</p>
             <div className="next-action">
               <div><h3 id="next-stage-time">Следующий этап: расчёт времени</h3><p>{opId==="turn"?"Откроется форма для оборотов и времени точения. К подбору можно вернуться.":"Откроется форма для подтверждённых норм. Если норм пока нет, можно перейти к проверке и сохранить заметку."}</p></div>
               <button type="button" className="btn primary stage-next" aria-describedby="next-stage-time" onClick={()=>goStage("time")}>Далее <Icon name="arrow"/></button>
             </div>
             </div>
             <div className="operation-stage" id="op-time" hidden={operationStage!=="time"}>
+            {scoped&&<div className="packet"><h3>Поверхность и переход для операции 010</h3>
+              <p>Выноска наружной посадки{op.turning_scope.surface_candidate?.value?" · "+op.turning_scope.surface_candidate.value:" не выделена"}.
+                Её связь с исполнением, принадлежность к переходу и диаметр резания требуют подтверждения.</p>
+              <Source data={op.turning_scope.surface_candidate?.source} onOpen={openSource}/>
+              <Source data={op.turning_scope.variant_source} onOpen={openSource}/>
+              <div className="fields">{evidenceFields.map(([id,label])=><label key={id}>{label}<input maxLength={id==="transition"?800:400} value={evidence[id]||""} onChange={e=>editEvidence(id,e.target.value)}/></label>)}</div>
+              <p>Станок: {op.equipment.find(r=>r.key===machineKey)?.excerpt||"не выбран"}. Инструмент: {op.tools.find(r=>r.key===toolKey)?.name||"не выбран"}.
+                Выбор доступен в разделе «Проверка».</p>
+              <details><summary>Предельные размеры для проверки припуска</summary>
+                <p>Укажите размеры до и после перехода. Диаметр готовой посадки не подставляется как диаметр до обработки.</p>
+                <TurnAllowance key={route.id+":"+op.id} value={evidence.allowance} onChange={val=>editEvidence("allowance",val)} post={post}/>
+              </details>
+              {op.turning_scope.methods.map(m=><Source key={m.section} data={m} onOpen={openSource}/>)}
+              <p className="subtle">Справочный пример §1.6 относится к другому шпинделю. Коэффициент загрузки применяется к планированию.</p>
+              {scopeGaps.length>0&&<p className="field-note">Не подтверждено для Тшт: {scopeGaps.join("; ")}.</p>}
+            </div>}
             {opId==="turn"&&<div className="packet"><h3>Режим и время продольного точения</h3><p className="subtle">Заполняйте подтверждёнными входами; скорости и нормы не берутся из воздуха.</p>
-              <Inputs fields={turnFields} form={form} setForm={v=>{setTurn(null);setDirty(true);setForm(v)}}/>
-              <label>Источник исходных данных<input value={form.input_source||""} onChange={e=>{setTurn(null);setDirty(true);setForm(v=>({...v,input_source:e.target.value}))}}/></label>
+              <Inputs fields={turnFields} form={form} setForm={editTurn}/>
+              <label>Источник исходных данных<input value={form.input_source||""} onChange={e=>{const input_source=e.target.value;editTurn(v=>({...v,input_source}));}}/></label>
+              {scoped&&<label>Отдельное основание Тпз<input maxLength={400} value={evidence.setup_source||""}
+                onChange={e=>editEvidence("setup_source",e.target.value)}/><small>Карта наладки или подтверждённый замер. Можно оставить пустым: Тшт рассчитывается отдельно.</small></label>}
               {missingTurn.length>0&&<p id="turn-missing" className="field-note"><strong>Для начала расчёта заполните:</strong> {missingTurn.join(", ")}.</p>}
               {!missingTurn.length&&!(Number(form.actual_rpm)>0)&&<p className="subtle">Без выбранных оборотов появится только оценка оборотов; время резания останется пустым.</p>}
               <div className="actions"><button className={"btn"+(turn?"":" primary")} onClick={calculate} disabled={missingTurn.length>0} aria-describedby={missingTurn.length?"turn-missing":undefined}>{Number(form.actual_rpm)>0?"Рассчитать время точения":"Рассчитать обороты"}</button><button className="btn" onClick={()=>action(async()=>{const epoch=operationEpoch.current;const demo=await req("/calc/demo");if(epoch===operationEpoch.current)setTurn(demo);})}>Учебный пример</button></div>
               {turn&&<div className="message"><b>{turn.label}</b><dl className="times">
-                {[["Расчётные обороты, об/мин","rpm_theoretical"],["Т₀, мин","t0_min"],["Тшт, мин","t_unit_min"],["Тпз, мин / партия","t_setup_min"],["Тшт-к, мин","t_unit_calc_min"]].map(([l,k])=><div key={k}><dt>{l}</dt><dd>{num(turn[k])}</dd></div>)}</dl>
+                {[["Расчётные обороты, об/мин","rpm_theoretical"],["Т₀, мин","t0_min"],["Тшт, мин","t_unit_min"],["Тпз, мин / партия","t_setup_min"],["Тшт-к, мин","t_unit_calc_min"]].map(([l,k])=><div key={k}><dt>{l}</dt><dd>{num(!turn.inputs.demo&&scopeGaps.length&&["t0_min","t_unit_min","t_unit_calc_min"].includes(k)?null:turn[k])}</dd></div>)}</dl>
                 <small>{turn.method}</small>{turn.notes.map(n=><p key={n} className="subtle">{n}</p>)}</div>}
             </div>}
             <details className="packet"><summary>Время операции по подтверждённым нормативам</summary>
@@ -369,9 +441,9 @@ export default function Home() {
               <div className="review" id="review">
               <h3>Решение технолога</h3>
               <p className="subtle">Подтвердите выбранные ресурсы и зафиксируйте переходы. Отметка проверки не выпускает маршрут в производство.</p>
-              <div className="fields"><label>Подтверждённый выбор станка<select value={machineKey} onChange={e=>setMachineKey(e.target.value)}>
+              <div className="fields"><label>Выбор станка<select value={machineKey} onChange={e=>selectResource(setMachineKey,e.target.value)}>
                 <option value="">Не выбран</option>{op.equipment.map(s=><option key={s.key} value={s.key}>{s.excerpt}</option>)}</select></label>
-              <label>Подтверждённый выбор инструмента<select value={toolKey} onChange={e=>setToolKey(e.target.value)}>
+              <label>Выбор инструмента<select value={toolKey} onChange={e=>selectResource(setToolKey,e.target.value)}>
                 <option value="">Не выбран</option>{op.tools.map(t=><option key={t.key} value={t.key}>{t.name}</option>)}</select></label></div>
               <label>Установы и переходы<textarea value={transitions} onChange={e=>setTransitions(e.target.value)} maxLength={3000} placeholder="По одному переходу на строку"/></label>
               <label>Заметка технолога<textarea value={note} onChange={e=>setNote(e.target.value)} maxLength={2000}/></label>

@@ -10,6 +10,7 @@ from functools import wraps
 from pathlib import Path
 import shutil
 from datetime import datetime, timezone
+from decimal import Decimal
 from hashlib import sha256
 from secrets import compare_digest, token_urlsafe
 import json
@@ -20,7 +21,7 @@ import uuid
 
 from .engine import analyze_drawing
 from .plant_store import fits, KIND_LABEL, PlantStore
-from . import sources, ai_draft, blank_vision
+from . import sources, ai_draft, blank_vision, part_geometry
 
 # Проект, с которым сейчас идёт работа: от него зависят файлы, детали и данные завода.
 _PID = ContextVar("technoai_project", default=None)
@@ -244,19 +245,25 @@ class Workspace:
             old_file = next((f for f in before["files"] if f["name"] == name), None)
             if old_file and path.is_file() and path.read_bytes() != body:
                 st = self.state(pid, old_file["id"])
-                if st.pop("drawing_vision", None) is not None:
-                    first = st["steps"].get("1", {})
-                    fields = first.get("fields", {})
-                    for f in fields.values():
-                        if f.get("drawing_ocr"):
-                            f.update(value=None, status="empty", source=None,
-                                     reason="Чертёж заменён. Распознайте его заново.", auto_value=None)
-                            f.pop("drawing_ocr", None)
-                            f.pop("was", None)
-                    if first:
-                        first["confirmed_at"] = None
-                        first["updated_at"] = now()
-                        revised.add(old_file["id"])
+                had_vision = st.pop("drawing_vision", None) is not None
+                first = st["steps"].get("1", {})
+                for f in first.get("fields", {}).values():
+                    drawn = f.get("drawing_ocr") or (f.get("source") or {}).get("file_id") == old_file["id"]
+                    if drawn and f["status"] == "confirmed" and f["id"] in {
+                            "mass", "part_d", "part_l", "mass_shape", "mass_density",
+                            "stock_allowance_d", "stock_allowance_l", "blank_d", "blank_l", "blank_section"}:
+                        f.update(geometry_stale_file=True, provisional=True,
+                                 recheck="Чертёж заменён. Очистите значение для нового расчёта или введите проверенное значение.")
+                    elif f.get("drawing_ocr"):
+                        f.update(value=None, status="empty", source=None,
+                                 reason="Чертёж заменён. Распознайте его заново.", auto_value=None)
+                        f.pop("drawing_ocr", None)
+                        f.pop("was", None)
+                if first:
+                    first["confirmed_at"] = None
+                    first["updated_at"] = now()
+                    revised.add(old_file["id"])
+                if first or had_vision:
                     self.save(pid, old_file["id"], st)
             path.write_bytes(body)
             saved.append(name)
@@ -487,8 +494,18 @@ class Workspace:
         merged = {}
         for f in fresh:
             prev = old.get(f["id"])
-            if prev and prev["status"] in ("edited", "confirmed", "agent", "skipped") and f.get("editable", True) \
-                    and not f.get("derived") and not (prev.get("drawing_ocr") and prev["status"] == "agent"):
+            if n == 1 and prev and prev.get("geometry_stale_file") and prev["status"] == "confirmed":
+                merged[f["id"]] = {**prev, "required": f["required"]}
+            elif n == 1 and prev and prev.get("geometry_sig") and prev["status"] == "confirmed":
+                if prev.get("geometry_sig") != f.get("geometry_sig"):
+                    f = {**prev, "required": f["required"], "provisional": True,
+                         "recheck": "Исходные данные изменились. Очистите поле для пересчёта или введите измеренное значение."}
+                else:
+                    f = {**f, "status": "confirmed"}
+                merged[f["id"]] = f
+            elif prev and prev["status"] in ("edited", "confirmed", "agent", "skipped") and f.get("editable", True) \
+                    and not f.get("derived") and not (prev.get("drawing_ocr") and prev["status"] == "agent") \
+                    and not (n == 1 and prev.get("drawing_ocr", {}).get("basis") == "part_envelope"):
                 keep = {**f, "value": prev["value"], "status": prev["status"], "was": prev.get("was"),
                         "note": prev.get("note"), "reason": prev.get("reason") if prev["value"] in (None, "") else None}
                 if prev["status"] == "confirmed" and prev.get("auto_value") != f["value"] and f["value"] is not None \
@@ -498,6 +515,13 @@ class Workspace:
                 if prev.get("ai_draft"):
                     keep["ai_draft"] = prev["ai_draft"]
                     keep["source"] = prev["source"]
+                if n == 1 and (f["id"] in {"mass", "part_d", "part_l", "mass_shape", "mass_density",
+                                          "stock_allowance_d", "stock_allowance_l"}
+                             or (f["id"] in {"blank_d", "blank_l", "blank_section"} and not prev.get("drawing_ocr"))):
+                    if keep.pop("geometry_sig", None):
+                        keep["formula"] = None
+                    keep.pop("geometry_note", None)
+                    keep["source"] = prev.get("source")
                 if n == 1 and f["id"] in {"blank_d", "blank_l", "blank_section"}:
                     if prev.get("drawing_ocr") and prev["status"] == "confirmed":
                         keep["drawing_ocr"] = prev["drawing_ocr"]
@@ -548,9 +572,7 @@ class Workspace:
         material = facts.get("material")
         def capabilities(section, excerpt=None):
             return src(caps, section, excerpt, file_id=caps_id) if caps else None
-        out = [field("material", "Материал", facts.get("material"), "", dsrc, kind="text", required=True),
-               field("mass", "Масса детали", facts.get("mass_kg"), "кг", src(d["name"], "основная надпись", None, 1, d["id"]),
-                     required=True)]
+        out = [field("material", "Материал", facts.get("material"), "", dsrc, kind="text", required=True)]
         if ptype == "housing":
             out += [
                 field("blank_type", "Вид заготовки", "Отливка из высокопрочного чугуна" if
@@ -581,29 +603,7 @@ class Workspace:
                       capabilities("Термозаготовительный участок №1"), kind="text",
                       reason="Не приложена сверенная версия техвозможностей производства."),
             ]
-        result = st.get("drawing_vision") or {}
-        found = (blank_vision.suggestions(result) if result.get("document_hash") == d.get("sha256") else {})
-        old_blank = st["steps"].get("1", {}).get("fields", {}).get("blank_section", {})
-        has_section = "blank_section" in found or (bool(old_blank.get("value"))
-                      and old_blank.get("status") in ("edited", "confirmed"))
-        for fid, label, kind, required in (
-            ("blank_d", "Диаметр круглой заготовки", "number", not has_section),
-            ("blank_section", "Сечение заготовки (ширина × высота)", "text", has_section),
-            ("blank_l", "Длина заготовки", "number", True),
-        ):
-            reading = found.get(fid)
-            if reading:
-                envelope = reading["basis"] == "part_envelope"
-                source_label = ("Габарит детали без припуска (ИИ)" if envelope
-                                else "Размер заготовки с чертежа (ИИ, нужна сверка)")
-                f = field(fid, label, reading["value"], "мм",
-                          src(d["name"], source_label, reading["evidence"], reading["page"], d["id"]),
-                          status="agent", kind=kind, required=required)
-                f["drawing_ocr"] = {k: reading[k] for k in ("evidence", "page", "basis")}
-            else:
-                f = field(fid, label, None, "мм", None, kind=kind, required=required,
-                          reason="Распознайте чертёж ИИ. Если размер не прочитан уверенно, введите его вручную.")
-            out.append(f)
+        out.extend(self._geometry_stage(d, facts, ptype, st))
         if facts.get("hardness"):
             out.append(field("hardness", "Твёрдость по ТТ", facts["hardness"], "", src(d["name"], "ТТ, п. 1", None, 1, d["id"]),
                              kind="text"))
@@ -613,6 +613,137 @@ class Workspace:
         method = (route.get("blank") or {}).get("method")
         if method:
             out.append(field("method", "Методика выбора", method, "", None, kind="text", editable=False))
+        return out
+
+    def _geometry_stage(self, d, facts, ptype, st):
+        old = st["steps"].get("1", {}).get("fields", {})
+        local, conflicts, complex_shape = part_geometry.scan(d["pages"])
+        vision = st.get("drawing_vision") or {}
+        if vision.get("document_hash") != d.get("sha256"):
+            vision = {}
+        readings = blank_vision.suggestions(vision)
+        optical_mass, mass_conflict = part_geometry.ocr_mass(vision)
+        doc_hash = d.get("sha256")
+        candidates = {key: value for key, value in readings.items() if value["basis"] == "explicit_blank"}
+        for k in ("blank_d", "blank_l"):
+            if k in conflicts:
+                candidates.pop(k, None)
+            elif k in local:
+                candidates[k] = {**local[k], "basis": "explicit_blank", "local": True}
+        section = candidates.get("blank_section")
+        if section and candidates.get("blank_d"):
+            # Contradictory cross sections prevent an automatic stock assignment.
+            candidates = {}
+        has_section = bool(section) or bool(old.get("blank_section", {}).get("value")
+                                          and old["blank_section"]["status"] in ("edited", "confirmed"))
+        circular = ptype != "housing" and not has_section
+
+        def read_field(fid, label, reading, unit, kind="number", required=False):
+            if reading is None:
+                return field(fid, label, unit=unit, kind=kind, required=required)
+            optical = reading.get("optical", False)
+            source = src(d["name"], "Текст чертежа" if not optical else "С чертежа (ИИ, нужна сверка)",
+                         reading["evidence"], reading["page"], d["id"])
+            f = field(fid, label, reading["value"], unit, source, kind=kind, required=required,
+                      status="agent" if optical else "auto")
+            if optical:
+                f["drawing_ocr"] = {**reading, "basis": reading.get("basis", "explicit_reading")}
+            return f
+
+        def estimate(fid, label, value, unit, inputs, formula, note, required=False, page=None):
+            f = field(fid, label, value, unit, src(d["name"] if page else None, "Расчётная оценка",
+                      note, page, d["id"] if page else None), required=required, formula=formula)
+            f["geometry_note"] = note
+            f["geometry_sig"] = sha256(json.dumps([doc_hash, fid, inputs], ensure_ascii=False).encode()).hexdigest()
+            return f
+
+        def effective(f):
+            prior = old.get(f["id"], {})
+            if prior.get("status") in ("edited", "confirmed"):
+                if prior.get("recheck"):
+                    return None
+                if prior.get("status") == "edited" or prior.get("auto_value") is None or prior.get("auto_value") == f["value"]:
+                    return prior["value"]
+                return None
+            if prior.get("status") == "skipped":
+                return None
+            return f["value"]
+
+        material = effective(field("material", "Материал", facts.get("material"), kind="text"))
+        out, dims = [], {}
+        for dest, old_key, label in (("part_d", "blank_d", "Наружный диаметр готовой детали"),
+                                      ("part_l", "blank_l", "Полная длина готовой детали")):
+            reading = local.get(dest)
+            if reading is None and dest not in conflicts and readings.get(old_key, {}).get("basis") == "part_envelope":
+                reading = {**readings[old_key], "optical": True}
+            dims[dest] = read_field(dest, label, reading, "мм")
+        useful = circular and (any(f["value"] is not None or f["id"] in old for f in dims.values()) or bool(local.get("shape")))
+        d_mm, length_mm = (effective(dims[key]) for key in ("part_d", "part_l"))
+        mass_explicit = local.get("mass") or ({"optical": True, **optical_mass} if optical_mass else None)
+        blocked_mass = "mass" in conflicts or (mass_conflict and not local.get("mass"))
+        mass = read_field("mass", "Масса детали", None if blocked_mass else mass_explicit, "кг", required=True)
+        if mass["value"] is None and not blocked_mass and facts.get("mass_kg") and not mass_explicit:
+            mass = field("mass", "Масса детали", facts["mass_kg"], "кг", src(d["name"], "основная надпись", None, 1, d["id"]), required=True)
+        shape = read_field("mass_shape", "Форма готовой детали", local.get("shape"), "", "text")
+        shape["options"] = [part_geometry.OTHER, part_geometry.SOLID]
+        chosen_shape = effective(shape)
+        density = read_field("mass_density", "Плотность материала", local.get("density"), "кг/м³")
+        if density["value"] is None and "density" not in conflicts and (rho := part_geometry.steel_density(material)):
+            density = field("mass_density", "Плотность материала", rho, "кг/м³",
+                            {**src(None, "Типовой ориентир для стали 45 / C45", part_geometry.DENSITY_REF),
+                             "url": part_geometry.DENSITY_REF})
+        rho = effective(density)
+        if (mass["value"] is None and not blocked_mass and useful and not complex_shape
+                and not ({"shape", "part_d", "part_l", "density"} & conflicts)
+                and chosen_shape == part_geometry.SOLID):
+            value = part_geometry.cylinder_mass(d_mm, length_mm, rho)
+            if value is not None:
+                mass = estimate("mass", "Масса детали", value, "кг",
+                                [d_mm, length_mm, rho, material, chosen_shape], "m = ρ · π · D² · L / 4 (D и L в метрах)",
+                                f"Оценка для сплошного цилиндра Ø{d_mm:g} × {length_mm:g} мм при ρ = {rho:g} кг/м³, не масса из КД.",
+                                required=True)
+        if mass["value"] is None:
+            mass["reason"] = ("На чертеже найдено несколько разных значений массы. Уточните исполнение."
+                              if blocked_mass else "Введите массу из КД или CAM/CAD. Оценка возможна только для сплошного цилиндра с известной плотностью.")
+        out.append(mass)
+        if useful:
+            out.extend(dims.values())
+            if (not mass_explicit and not facts.get("mass_kg")) or "mass_shape" in old:
+                out.append(shape)
+                if chosen_shape == part_geometry.SOLID or "mass_density" in old:
+                    out.append(density)
+
+        for fid, label, kind, required in (
+            ("blank_d", "Диаметр круглой заготовки", "number", not has_section),
+            ("blank_section", "Сечение заготовки (ширина × высота)", "text", has_section),
+            ("blank_l", "Длина заготовки", "number", True),
+        ):
+            reading = candidates.get(fid)
+            if reading:
+                f = read_field(fid, label, {**reading, "optical": not reading.get("local")}, "мм", kind, required)
+                f["geometry_note"] = "Размер заготовки указан на чертеже: припуск повторно не прибавляется."
+            else:
+                f = field(fid, label, unit="мм", kind=kind, required=required,
+                          reason=("Размеры заготовки противоречат друг другу. Уточните чертёж." if fid in conflicts else
+                                  "Размер заготовки не указан. Введите его вручную или укажите суммарный запас."))
+                dim = d_mm if fid == "blank_d" else length_mm
+                aid = "stock_allowance_" + fid[-1]
+                if useful and kind == "number" and (dim is not None or aid in old):
+                    allowance = read_field(aid, "Суммарный запас на диаметр" if fid == "blank_d" else "Суммарный запас по длине",
+                                           local.get(aid), "мм")
+                    if allowance["value"] is None:
+                        allowance["reason"] = "Укажите суммарное значение из техкарты; 0 только если запас действительно не нужен."
+                    out.append(allowance)
+                    extra = effective(allowance)
+                    if (dim is not None and extra is not None and 0 <= extra <= 50000 and
+                            not ({fid, aid, "part_" + fid[-1]} & conflicts)):
+                        total = float(Decimal(str(dim)) + Decimal(str(extra)))
+                        if 0 < total <= 50000:
+                            measure = "D" if fid == "blank_d" else "L"
+                            f = estimate(fid, label, total, "мм", [dim, extra], f"{measure} заготовки = {measure} детали + суммарный запас",
+                                         f"Минимум по расчёту: {dim:g} + {extra:g} мм. Проверьте стандартный размер проката и наличие.",
+                                         required=required)
+            out.append(f)
         return out
 
     # Шаг 2 — маршрут
@@ -683,7 +814,8 @@ class Workspace:
         out = []
         def approved_dimension(key):
             f = st["steps"].get("1", {}).get("fields", {}).get(key, {})
-            if f.get("recheck") or (f.get("drawing_ocr") and f.get("status") != "confirmed"):
+            if (f.get("recheck") or f.get("provisional") or f.get("drawing_ocr", {}).get("basis") == "part_envelope"
+                    or f.get("status") not in ("edited", "confirmed")):
                 return None
             return num(f.get("value"))
         for op in self.operations(pid, part, st):
@@ -1009,7 +1141,7 @@ class Workspace:
                 raise ValueError("Нужно конечное неотрицательное число.")
             if n == 6 and fid.endswith((":d", ":l", ":i", ":s", ":v", ":n")) and (v <= 0 or (fid.endswith(":i") and not v.is_integer())):
                 raise ValueError("Нужно положительное значение; число проходов должно быть целым.")
-            if n == 1 and fid in ("blank_d", "blank_l") and v <= 0:
+            if n == 1 and fid in ("blank_d", "blank_l", "part_d", "part_l", "mass_density") and v <= 0:
                 raise ValueError("Размер заготовки должен быть больше нуля.")
             value = v
         manual_rpm = n == 6 and fid.endswith(":n")
@@ -1024,8 +1156,12 @@ class Workspace:
                 f["reason"] = "Распознанный размер отклонён технологом."
             f["note"] = note
             f.pop("recheck", None)
-            if f.pop("ai_draft", None) or f.pop("drawing_ocr", None):
+            from_old_file = f.pop("geometry_stale_file", None)
+            old_sources = [f.pop(k, None) for k in ("ai_draft", "drawing_ocr", "geometry_sig")]
+            if from_old_file or any(old_sources):
                 f["source"] = None
+                f.pop("geometry_note", None)
+                f["provisional"] = False
             if f.get("derived"):
                 f["derived"] = False
         step["updated_at"] = now()
@@ -1033,7 +1169,10 @@ class Workspace:
         self.save(pid, part, st)
         if n in (1, 3, 4, 5, 6, 7, 8):
             follow = {3: (7,), 4: (7,), 5: (7,), 6: (6, 7, 8), 7: (7,), 8: (8,),
-                      1: (1, 3, 7) if fid == "blank_section" else (3, 7) if fid in ("blank_d", "blank_l") else ()}[n]
+                      1: (1, 3, 7) if fid in {"blank_section", "part_d", "part_l", "mass_shape", "mass_density", "mass",
+                                              "material", "stock_allowance_d", "stock_allowance_l"} or
+                                              (fid in {"blank_d", "blank_l"} and value in (None, ""))
+                         else (3, 7) if fid in ("blank_d", "blank_l") else ()}[n]
             for m in follow:
                 if str(m) in st["steps"]:
                     st = self.compute(pid, part, m, st)
@@ -1158,7 +1297,7 @@ class Workspace:
                   and f.get("editable", True) and not f.get("context_only")]
         recheck = [f for f in fields if f.get("recheck")]
         earlier = [str(k) for k in range(1, n) if st["steps"].get(str(k), {}).get("updated_at", "") > (s.get("confirmed_at") or "9")]
-        if s.get("confirmed_at") and (earlier or recheck):
+        if recheck or (s.get("confirmed_at") and earlier):
             return {"state": "recheck", "label": "Требует повторной сверки", "questions": len(empty) + len(recheck),
                     "why": "Изменились данные предыдущих шагов." if earlier else recheck[0]["recheck"]}
         if empty:
@@ -1309,7 +1448,10 @@ class Workspace:
                 ks = {"state": "recheck", "label": "Требует повторной сверки", "questions": len(mine), "why": mine[0]["text"]}
             part_steps.append({"n": k, "key": key, "title": title, **ks})
         equipment_count, signature = self.equipment_state() if n == 3 else (None, None)
-        return {"stock_stale": n == 5 and self._kit_plant.revision("stock") != (s or {}).get("stock_revision"),
+        mass = st["steps"].get("1", {}).get("fields", {}).get("mass")
+        return {"mass_preview": None if mass is None else {
+                    "value": mass["value"], "estimate": bool(mass.get("geometry_sig")), "stale": bool(mass.get("recheck"))},
+                "stock_stale": n == 5 and self._kit_plant.revision("stock") != (s or {}).get("stock_revision"),
                 "equipment_count": equipment_count,
                 "equipment_stale": n == 3 and signature != (s or {}).get("equipment_sig"),
                 "part": {"id": part, "title": part_title(d), "file": d["name"], "type": ptype, "facts": facts},
@@ -1329,7 +1471,8 @@ class Workspace:
         st["drawing_vision"] = {**result, "model": model, "document_hash": document_hash,
                                 "blank_dimensions": found}
         first = st["steps"].get("1", {})
-        if found or any(f.get("drawing_ocr") for f in first.get("fields", {}).values()):
+        mass_reading, _ = part_geometry.ocr_mass(result)
+        if found or mass_reading or any(f.get("drawing_ocr") for f in first.get("fields", {}).values()):
             st = self.compute(pid, part, 1, st)
             for n in (3, 7):
                 if str(n) in st["steps"]:

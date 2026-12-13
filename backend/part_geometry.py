@@ -1,0 +1,101 @@
+"""Literal PDF labels and conservative, auditable estimates for round parts."""
+import math
+import re
+from decimal import Decimal
+
+N = r"([0-9]{1,6}(?:[.,][0-9]{1,4})?)"
+MM = r"\s*(?:мм|mm)"
+MASS_LABEL = r"масса(?:\s+(?:готовой\s+)?детали)?"
+ROWS = {
+    "mass": re.compile(MASS_LABEL + r"\s*[:=]\s*" + N + r"\s*(кг|kg|г|g)", re.I),
+    "part_d": re.compile(r"(?:наружный|наибольший|максимальный)\s+диаметр(?:\s+(?:готовой\s+)?детали)?\s*[:=]\s*[ø⌀∅]?\s*" + N + MM, re.I),
+    "part_l": re.compile(r"(?:общая|полная|габаритная)\s+длина(?:\s+(?:готовой\s+)?детали)?\s*[:=]\s*" + N + MM, re.I),
+    "shape": re.compile(r"(?:форма(?:\s+(?:готовой\s+)?детали)?|геометрия(?:\s+детали)?)\s*[:=]\s*(сплошной цилиндр|постоянное круглое сечение|сложная геометрия|ступенчатый вал|полый цилиндр|труба)", re.I),
+    "density": re.compile(r"плотность(?:\s+материала)?\s*[:=]\s*" + N + r"\s*(кг|kg)\s*/\s*(?:м|m)\s*(?:³|3|[＾^]3)", re.I),
+    "blank_d": re.compile(r"диаметр\s+(?:круглой\s+)?заготовки\s*[:=]\s*[ø⌀∅]?\s*" + N + MM, re.I),
+    "blank_l": re.compile(r"длина\s+заготовки\s*[:=]\s*" + N + MM, re.I),
+    "stock_allowance_d": re.compile(r"суммарный\s+(?:запас|припуск)\s+на\s+диаметр\s*[:=]\s*" + N + MM, re.I),
+    "stock_allowance_l": re.compile(r"суммарный\s+(?:запас|припуск)\s+по\s+длине\s*[:=]\s*" + N + MM, re.I),
+}
+PAIR = re.compile(r"(?:круглая\s+)?заготовка\s*[:=]\s*[ø⌀∅]\s*" + N + r"\s*[xх×✕]\s*" + N + MM, re.I)
+COMPLEX = re.compile(r"\b(?:сквозн\w+\s+отверсти\w*|глух\w+\s+отверсти\w*|сверлен\w+\s+отверсти\w*|полый\s+(?:вал|цилиндр)|ступенчатый\s+вал|паз\w*\s+шпоночн\w*)\b", re.I)
+SOLID = "Сплошной цилиндр"
+OTHER = "Другая или неизвестная форма"
+DENSITY_REF = "https://siderticino.it/en/steel-datasheets/c45/"
+
+
+def _num(raw):
+    return float(Decimal(raw.replace(",", ".")))
+
+
+def scan(pages):
+    pool = {}
+    complex_shape = False
+
+    def add(key, value, page, line):
+        pool.setdefault(key, {}).setdefault(value, {"value": value, "page": page, "evidence": line[:260]})
+
+    for page, page_text in enumerate(pages, 1):
+        for raw in page_text.splitlines():
+            line = " ".join(raw.split()).strip(" .")
+            complex_shape = complex_shape or bool(COMPLEX.search(line))
+            pair = PAIR.fullmatch(line)
+            if pair:
+                for key, raw_value in zip(("blank_d", "blank_l"), pair.groups()):
+                    if 0 < (value := _num(raw_value)) <= 50000:
+                        add(key, value, page, line)
+            for key, regex in ROWS.items():
+                m = regex.fullmatch(line)
+                if not m:
+                    continue
+                if key == "shape":
+                    add(key, SOLID if m[1].casefold() in ("сплошной цилиндр", "постоянное круглое сечение") else OTHER, page, line)
+                    continue
+                value = _num(m[1])
+                if key == "mass" and m[2].casefold() in ("г", "g"):
+                    value /= 1000
+                if (value >= 0 if key.startswith("stock_allowance_") else value > 0) and value <= (1e7 if key == "mass" else 50000):
+                    add(key, value, page, line)
+    distinct = {k: next(iter(v.values())) for k, v in pool.items() if len(v) == 1}
+    conflicts = {k for k, v in pool.items() if len(v) != 1}
+    if complex_shape and distinct.get("shape", {}).get("value") == SOLID:
+        distinct.pop("shape")
+        conflicts.add("shape")
+    return distinct, conflicts, complex_shape
+
+
+def ocr_mass(vision):
+    """Only accept matching literal evidence explicitly identifying the mass of the part."""
+    candidates = {}
+    for f in vision.get("fields", []):
+        if f.get("kind") != "mass" or f.get("confidence") != "clear":
+            continue
+        page = f.get("page")
+        if type(page) is not int or not 1 <= page <= vision.get("pages_analyzed", 0):
+            continue
+        evidence = f.get("evidence", "")
+        for line in evidence.splitlines():
+            m = ROWS["mass"].fullmatch(" ".join(line.split()).strip(" ."))
+            if not m:
+                continue
+            raw = re.fullmatch(N + r"(?:\s*(кг|kg|г|g))?", f.get("value", "").strip(), re.I)
+            unit = (f.get("unit") or (raw[2] if raw else "") or "").strip().casefold()
+            if raw and unit == m[2].casefold() and _num(raw[1]) == _num(m[1]):
+                value = _num(m[1]) / (1000 if unit in ("г", "g") else 1)
+                if 0 < value <= 1e7:
+                    candidates.setdefault(value, {"value": value, "page": page, "evidence": line[:260]})
+    return (next(iter(candidates.values())) if len(candidates) == 1 else None), len(candidates) > 1
+
+
+def steel_density(material):
+    if re.fullmatch(r"(?:Сталь\s+45(?:\s+ГОСТ\s+1050(?:-\d+)?)?|C45(?:\s+1\.0503)?)", " ".join((material or "").split()), re.I):
+        return 7850
+    return None
+
+
+def cylinder_mass(d_mm, length_mm, density):
+    if not all(type(v) in (float, int) and math.isfinite(v) and 0 < v <= 50000
+               for v in (d_mm, length_mm, density)):
+        return None
+    kilograms = density * math.pi * (d_mm / 1000) ** 2 * (length_mm / 1000) / 4
+    return float(f"{kilograms:.6g}") if 0 < kilograms <= 1e7 else None

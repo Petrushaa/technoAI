@@ -132,9 +132,10 @@ def test_prefill_stage_after_ocr_without_overwriting_manual_length(client, monke
     monkeypatch.setattr(drawing_vision, "extract", lambda _: (result, "mock-vision"))
     assert client.post(f"{base}/drawing-vision", json={"allow_external":True}).status_code == 200
     fields = {f["id"]: f for f in client.get(url).json()["fields"]}
-    assert fields["blank_d"]["status"] == "agent"
-    assert fields["blank_l"]["drawing_ocr"]["basis"] == "part_envelope"
-    assert (fields["blank_d"]["value"], fields["blank_l"]["value"]) == (55, 300)
+    assert fields["part_d"]["status"] == "agent"
+    assert fields["part_l"]["drawing_ocr"]["basis"] == "part_envelope"
+    assert (fields["part_d"]["value"], fields["part_l"]["value"]) == (55, 300)
+    assert fields["blank_d"]["value"] is fields["blank_l"]["value"] is None
     assert client.post(f"{url}/value", json={"field":"blank_l","value":305}).status_code == 200
     assert client.post(f"{base}/drawing-vision", json={"allow_external":True}).status_code == 200
     fields = {f["id"]: f for f in client.get(url).json()["fields"]}

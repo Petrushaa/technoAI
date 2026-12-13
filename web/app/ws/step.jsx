@@ -44,6 +44,7 @@ function ocrDisplay(f) {
 function Source({s, onOpen}) {
   if (!s || !(s.file || s.section)) return null;
   const text = [s.file, s.page && "лист " + s.page, s.section].filter(Boolean).join(" · ");
+  if (s.url) return <a className="src" href={s.url} target="_blank" rel="noreferrer" title={s.excerpt || text}>{text} ↗</a>;
   if (s.file && /\.pdf$/i.test(s.file)) {
     return <button type="button" className="src" title={s.excerpt || text} onClick={() => onOpen(s)}>
       <span>{text}</span> ↗</button>;
@@ -77,7 +78,7 @@ function NumberInput({f, onSave, setDirty}) {
   const save = () => {
     if (pending.current || String(draft.current) === String(orig.current)) return;
     const sent = draft.current;
-    const positive = ["blank_d", "blank_l"].includes(f.id) || /:(d|l|i|s|v|n)$/.test(f.id);
+    const positive = ["blank_d", "blank_l", "part_d", "part_l", "mass_density"].includes(f.id) || /:(d|l|i|s|v|n)$/.test(f.id);
     const integer = /:i$/.test(f.id);
     const parsed = f.kind === "number" ? readNumberEntry(sent, {positive, integer}) : {ok: true, value: sent === "" ? null : sent};
     if (!parsed.ok) {
@@ -182,13 +183,14 @@ function FieldRow({f, act, onOpen, setDirty, flash, stepState}) {
         {f.was != null && f.was !== f.value && <span className="was">было {fmt(f.was)}</span>}
         {f.kind !== "machine" && f.kind !== "tool" && <Source s={f.source} onOpen={onOpen}/>}
       </div>
+      {f.geometry_note && <div className="reason">{f.geometry_note}</div>}
       {f.drawing_ocr && <div className="reason">
         <b>{f.drawing_ocr.basis === "part_envelope" ? "Габарит готовой детали:" : "На чертеже:"}</b> {f.drawing_ocr.evidence}
         {f.drawing_ocr.basis === "part_envelope" && f.status !== "confirmed" &&
-          <div>Это значение без припуска. Уточните размер заготовки перед подтверждением.</div>}
+          <div>Это размер готовой детали. Проверьте его по изображению; в размер заготовки он напрямую не переносится.</div>}
       </div>}
       {f.ai_draft && <div className="reason"><b>{f.ai_draft.source_kind === "norm_excerpt" ? "Цитата из источника:" : "Обоснование ИИ:"}</b> {f.ai_draft.basis}</div>}
-      {f.provisional && !empty && <div className="reason">{"n_actual" in f
+      {f.provisional && !empty && !f.recheck && <div className="reason">{"n_actual" in f
         ? "Для сверки введите фактические обороты в поле выше."
         : f.id.endsWith(":to") && f.time_basis === "calculated_rpm"
         ? "Черновик: на этапе 6 нужны фактические обороты."
@@ -445,7 +447,7 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
       await load();
       const sizes = Object.values(r.drawing_vision?.blank_dimensions || {});
       toast(sizes.some(v => v.basis === "part_envelope")
-        ? "Габариты детали подставлены в «Заготовку» без припуска. Проверьте и уточните размеры."
+        ? "Габариты готовой детали показаны отдельно. Для заготовки укажите суммарный запас или готовые размеры."
         : sizes.length ? "Найдены размеры заготовки. Сверьте их на этапе «Заготовка»."
         : "Распознавание готово. Подходящие размеры прочитать не удалось.");
     } catch (e) { toast(e.message, true); }
@@ -537,7 +539,10 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
           <h3>Деталь</h3>
           <dl>
             <dt>Материал</dt><dd>{facts.material || <span className="miss">не прочитан с чертежа</span>}</dd>
-            <dt>Масса</dt><dd>{facts.mass_kg ? `${fmt(facts.mass_kg)} кг` : <span className="miss">нет</span>}</dd>
+            <dt>Масса</dt><dd>{view.mass_preview?.stale ? <span className="miss">Требует сверки</span> :
+              (view.mass_preview ? view.mass_preview.value : facts.mass_kg) != null ? <>
+                {fmt(view.mass_preview ? view.mass_preview.value : facts.mass_kg)} кг{view.mass_preview?.estimate && " · оценка"}
+              </> : <span className="miss">нет</span>}</dd>
             {facts.hardness && <><dt>Твёрдость</dt><dd>{facts.hardness}</dd></>}
             {facts.nitriding && <><dt>Термообработка</dt><dd>Азотирование{facts.nitriding_depth ? `, ${facts.nitriding_depth}` : ""}</dd></>}
             {facts.threads?.length > 0 && <><dt>Резьбы</dt><dd>{facts.threads.length}</dd></>}

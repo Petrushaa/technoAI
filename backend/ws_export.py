@@ -63,7 +63,7 @@ def part_workbook(ws, pid, part):
             val = f["value"]
             if f["kind"] in ("machine", "tool") and f.get("options"):
                 val = next((c["label"] for c in f["options"] if c["key"] == val), val)
-            rows.append([f["label"], val, f.get("unit") or "", STATUS.get(f["status"], f["status"]), f.get("was"),
+            rows.append([f["label"], val, f.get("unit") or "", ("требует повторной сверки" if f.get("recheck") else STATUS.get(f["status"], f["status"])), f.get("was"),
                          _src(f), f.get("formula") or "", f.get("reason") or ""])
         sheets.append((f"{n} {title_}"[:31], rows))
     return xlsx(sheets)

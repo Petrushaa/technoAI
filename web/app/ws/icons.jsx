@@ -1,0 +1,44 @@
+const P = {
+  chev: "M9 6l6 6-6 6",
+  file: "M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5",
+  pdf: "M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5M9 14h6M9 17h4",
+  part: "M4 12h16M7 8v8M17 8v8M4 10v4M20 10v4",
+  box: "M21 8l-9-5-9 5 9 5 9-5zM3 8v8l9 5 9-5V8M12 13v8",
+  machine: "M3 20h18M5 20V9l7-4 7 4v11M9 20v-6h6v6",
+  tool: "M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z",
+  book: "M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2zM4 21V5M8 7h7",
+  out: "M12 3v12M7 10l5 5 5-5M5 21h14",
+  task: "M9 4h6v3H9zM7 5H5v16h14V5h-2M8 12h8M8 16h5",
+  play: "M7 4l13 8-13 8z",
+  check: "M5 12l5 5 9-10",
+  plus: "M12 5v14M5 12h14",
+  minus: "M5 12h14",
+  x: "M6 6l12 12M18 6L6 18",
+  search: "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4",
+  undo: "M9 14L4 9l5-5M4 9h11a5 5 0 0 1 0 10h-3",
+  agent: "M12 3v3M8 7h8a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4v-4a4 4 0 0 1 4-4zM9.5 13h.01M14.5 13h.01",
+  copy: "M9 9h11v11H9zM5 15H4V4h11v1",
+  arrow: "M5 12h14M13 6l6 6-6 6",
+  grip: "M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01",
+  up: "M12 19V5M6 11l6-6 6 6",
+  down: "M12 5v14M6 13l6 6 6-6",
+  trash: "M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3",
+  edit: "M4 20h4L19 9l-4-4L4 16zM13 7l4 4",
+  menu: "M4 6h16M4 12h16M4 18h16",
+  refresh: "M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7",
+  eye: "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
+};
+
+export default function Icon({name, title}) {
+  return <svg className="i" viewBox="0 0 24 24" aria-hidden={title ? undefined : true} role={title ? "img" : undefined}>
+    {title && <title>{title}</title>}
+    <path d={P[name] || P.file}/>
+  </svg>;
+}
+
+export function Status({s, short}) {
+  if (!s) return null;
+  const label = short && s.state === "questions" ? `Вопросы (${s.questions})`
+    : short && s.state === "computed" ? "Ждёт подтверждения" : s.label;
+  return <span className={"st " + s.state}><i aria-hidden="true"/><span>{label}</span></span>;
+}

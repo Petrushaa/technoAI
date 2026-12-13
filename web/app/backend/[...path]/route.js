@@ -1,13 +1,13 @@
 // Same-origin proxy: only the local FastAPI server and known route families.
 export const runtime="nodejs";
 export const dynamic="force-dynamic";
-const families=new Set(["health","project","drawings","source","stock","calc","reference"]);
+const families=new Set(["health","project","drawings","source","stock","calc","reference","ws","plant"]);
 const receive=["content-type","content-disposition","content-length","content-range","accept-ranges","cache-control","x-content-type-options"];
 const send=["content-type","origin","range","if-range"];
 const limit=24*1024*1024+131072;
 async function proxy(request,{params}){
   const {path}=await params;
-  if(!Array.isArray(path)||!families.has(path[0])||path.length>4||
+  if(!Array.isArray(path)||!families.has(path[0])||path.length>9||
     path.some(p=>!(/^[a-zA-Z0-9._-]{1,90}$/.test(p))||p===".."||p==="."))
     return Response.json({detail:"Маршрут не найден"},{status:404});
   const port=Number(process.env.TECHNOAI_API_PORT||8010);
@@ -45,4 +45,4 @@ async function proxy(request,{params}){
     return Response.json({detail:"Локальный FastAPI не ответил. Проверьте запуск TechnoAI."},{status:502});
   }
 }
-export {proxy as GET,proxy as POST,proxy as HEAD};
+export {proxy as GET,proxy as POST,proxy as HEAD,proxy as PATCH,proxy as PUT,proxy as DELETE};

@@ -14,10 +14,10 @@ child.stderr.on("data",b=>{browserError=(browserError+b.toString()).slice(-2500)
 child.on("error",e=>{browserError=e.message});
 console.log("Browser smoke: starting temporary headless profile");
 const sleep=(ms)=>new Promise(resolve=>setTimeout(resolve,ms));
-async function eventually(fn,ms=30000){
+async function eventually(fn,ms=30000){const at=new Error().stack.split("\n")[2];
   const limit=Date.now()+ms; let last;
   while(Date.now()<limit){try{const x=await fn();if(x)return x}catch(e){last=e}await sleep(250)}
-  throw new Error("Timeout: "+(last?.message||"condition not met"));
+  throw new Error("Timeout: "+(last?.message||"condition not met")+" at "+at);
 }
 let ws;
 try{
@@ -51,324 +51,50 @@ try{
       await writeFile("runtime/workbench-"+tag+".png",Buffer.from(capture.data,"base64"));
     }
   }
-  if(process.env.TECHNOAI_TEST_EMPTY==="1"){
-    await eventually(()=>visible("Локальный комплект не подключён"));
-    await checkLayout(390,844,"catalog-empty");
-    if(await visible("Открыть пример: Вал 1"))throw new Error("Example shown without catalog drawing");
-    await typeValue(".quick-search input","Вал 1");
-    if(await visible("Детали не найдены"))throw new Error("Empty kit shown as empty search");
-    const pdfPath=join(dir,"test-text.pdf");
-    const stream="BT /F1 14 Tf 20 100 Td (Synthetic text drawing) Tj ET\n";
-    const objects=["<< /Type /Catalog /Pages 2 0 R >>","<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
-      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
-      "<< /Length "+stream.length+" >>\nstream\n"+stream+"endstream","<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"];
-    let pdf="%PDF-1.4\n";
-    const offsets=objects.map((body,i)=>{const offset=pdf.length;pdf+=(i+1)+" 0 obj\n"+body+"\nendobj\n";return offset;});
-    const xref=pdf.length;
-    pdf+="xref\n0 6\n0000000000 65535 f \n"+offsets.map(n=>String(n).padStart(10,"0")+" 00000 n \n").join("")+
-      "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n"+xref+"\n%%EOF\n";
-    await writeFile(pdfPath,pdf);
-    const {root}=await call("DOM.getDocument");
-    const {nodeId}=await call("DOM.querySelector",{nodeId:root.nodeId,selector:'input[aria-label="Загрузить чертёж PDF"]'});
-    if(!nodeId)throw new Error("Accessible PDF upload missing");
-    await call("DOM.setFileInputFiles",{nodeId,files:[pdfPath]});
-    await eventually(()=>visible("test-text.pdf"));
-    await eventually(()=>runJS("Boolean(document.querySelector('iframe[src^=blob]'))"));
-    await eventually(async()=>await visible("Данные для сверки")&&await visible("Не распознано"));
-    if(await visible("В PDF не удалось получить текст для распознавания"))throw new Error("Partial recognition treated as no text");
-    if(await visible("Открыть черновой маршрут"))throw new Error("Unsupported route offered for partial PDF");
-    await clickText(".side-nav button","Разработка");
-    await eventually(()=>runJS("Boolean(document.querySelector('.engineering form input[type=file]'))"));
-    const formRoot=await call("DOM.getDocument");
-    const formFile=await call("DOM.querySelector",{nodeId:formRoot.root.nodeId,selector:".engineering form input[type=file]"});
-    await call("DOM.setFileInputFiles",{nodeId:formFile.nodeId,files:[pdfPath]});
-    await eventually(()=>visible("Данные для сверки"));
-    if(await runJS("!Array.from(document.querySelectorAll('.engineering form button')).find(e=>e.textContent==='Построить черновой маршрут')?.disabled"))
-      throw new Error("Incomplete drawing can start a stored project");
-    await clickText(".engineering form summary","Условия заказа · необязательно");
-    await typeValue(".engineering form textarea","Учебные условия");
-    const silent=join(dir,"no-text.pdf"), invalid=join(dir,"invalid.pdf");
-    await writeFile(silent,pdf.replace("Synthetic text drawing"," ".repeat("Synthetic text drawing".length)));
-    await writeFile(invalid,"not a PDF");
-    await call("DOM.setFileInputFiles",{nodeId:formFile.nodeId,files:[silent]});
-    await eventually(()=>visible("В PDF не удалось получить текст для распознавания"));
-    if(!(await runJS("document.querySelector('.engineering form textarea').value==='Учебные условия'")))
-      throw new Error("Replacing a PDF lost the order inputs");
-    await call("DOM.setFileInputFiles",{nodeId:formFile.nodeId,files:[invalid]});
-    await eventually(()=>runJS("Boolean(document.querySelector('.engineering form [role=alert]'))"));
-    if(await visible("В PDF не удалось получить текст для распознавания"))throw new Error("Invalid PDF treated as PDF without text");
-    if(browserExceptions.length)throw new Error("Page exceptions: "+browserExceptions.join(" / "));
-    console.log("BROWSER_EMPTY_OK: empty kit, search, 390 px, synthetic text PDF");
-  }else{
-  try{await eventually(()=>runJS("document.querySelectorAll('.part-table tbody tr').length===4"),20000);}
-  catch(e){console.log("Catalog diagnostics",await runJS("({body:document.body.innerText.slice(0,1000),scripts:[...document.scripts].filter(x=>x.src).length})"),browserExceptions);throw e;}
-  await checkLayout(1440,900,"catalog-desktop");
-  await eventually(()=>runJS("document.querySelector('[role=switch][aria-checked=false]')?.textContent.includes('Тёмная тема')"));
-  const lightPanel = await runJS("getComputedStyle(document.querySelector('.catalog')).backgroundColor");
-  await runJS("document.querySelector('[role=switch]').click(); true");
-  await eventually(()=>runJS("document.documentElement.dataset.theme==='dark'&&document.querySelector('[role=switch]').ariaChecked==='true'"));
-  if(await runJS("getComputedStyle(document.querySelector('.catalog')).backgroundColor")===lightPanel)throw new Error("Dark theme did not recolor the catalog");
-  await checkLayout(390,844,"dark-catalog-mobile");
-  await call("Page.reload");
-  await eventually(()=>runJS("document.documentElement.dataset.theme==='dark'&&document.querySelector('[role=switch]')?.ariaChecked==='true'"),20000);
-  await runJS("document.querySelector('[role=switch]').click(); true");
-  await eventually(()=>runJS("!document.documentElement.dataset.theme&&document.querySelector('[role=switch]').ariaChecked==='false'"));
-  console.log("THEME_OK: light, dark, persistence and mobile");
-  await checkLayout(390,844,"catalog-mobile");
-  await checkLayout(320,800,"catalog-narrow");
+  const clickRole=(phrase)=>runJS("(t=>{const e=[...document.querySelectorAll('button,a,[role=button]')].find(b=>b.textContent.trim().includes(t)&&!b.disabled);if(!e)return false;e.click();return true;})("+JSON.stringify(phrase)+")");
+  const typeInto=(selector,value)=>runJS("((s,v)=>{const el=document.querySelector(s);if(!el)return false;el.focus();Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,v);el.dispatchEvent(new Event('input',{bubbles:true}));return true;})("+JSON.stringify(selector)+","+JSON.stringify(value)+")");
+  await call("Page.navigate",{url:appUrl});
+  await checkLayout(1440,900,"start");
+  // Новый проект из комплекта: 4 детали, автопроход, шаги, склад и оборудование.
+  await eventually(()=>visible("Создать проект из комплекта"));
+  await eventually(()=>runJS("!![...document.querySelectorAll('button')].find(b=>b.textContent.includes('Создать проект из комплекта')&&!b.disabled)"));
+  await clickRole("Создать проект из комплекта");
+  await eventually(()=>visible("Посчитать все детали"));
+  for(const part of ["Вал 1","Вал 2","Корпус 1","Корпус 2"]) if(!(await visible(part)))throw new Error("Part missing: "+part);
+  await clickRole("Посчитать все детали");
+  await eventually(()=>visible("Открыть шаг 1")||visible("Сверено 0 из 8"),60000);
+  await eventually(()=>runJS("document.querySelector('.problems')?.innerText.includes('Перейти')"));
+  await clickRole("Оборудование");
+  await eventually(()=>visible("Почему выбрала программа"));
+  if(!(await visible("Подтвердить: оборудование")))throw new Error("Primary step button not shown");
+  await checkLayout(1440,900,"step");
+  await clickRole("Предварительный маршрут");
+  await eventually(()=>runJS("document.querySelectorAll('.ops-edit .grip').length>2"));
+  if(await runJS("!!document.querySelector('.strip')"))throw new Error("Duplicate step strip is back");
+  const pointer=type=>runJS("(()=>{const g=document.querySelectorAll('.ops-edit .grip')[2];g.dispatchEvent(new PointerEvent('"+type+"',{bubbles:true,pointerId:1,button:0,clientX:5,clientY:5}));return true})()");
+  await pointer("pointerdown"); await sleep(50); await pointer("pointerup");
+  await eventually(()=>runJS("!!document.querySelector('.move-menu')"));
+  const third=await runJS("document.querySelectorAll('.ops-edit .orow input.text')[2].value");
+  await runJS("document.querySelector('.move-menu button').click()");
+  await eventually(()=>runJS("document.querySelector('.ops-edit .orow input.text').value==="+JSON.stringify(third)+"&&document.querySelector('.ops-edit .orow input.num').value==='005'"));
+  await checkLayout(1100,800,"step-1100");
+  await checkLayout(820,800,"step-820");
   await viewport(1440,900);
-  await runJS("Array.from(document.querySelectorAll('.filter-row button')).find(e=>e.textContent.startsWith('В работе')).click();true");
-  await eventually(()=>runJS("Array.from(document.querySelectorAll('.filter-row button')).some(e=>e.getAttribute('aria-pressed')==='true'&&e.textContent.startsWith('В работе')) && [...document.querySelectorAll('.part-table tbody tr')].every(e=>e.dataset.phase==='working')"));
-  await clickText(".filter-row button","Сбросить");
-  await eventually(()=>runJS("document.querySelectorAll('.part-table tbody tr').length===4"));
-  await typeValue(".quick-search input","Корпус 2 ВЧ45");
-  await eventually(()=>runJS("document.querySelectorAll('.part-table tbody tr').length===1"));
-  if(!(await clickText(".row-title","Корпус 2")))throw new Error("Card open failed");
-  await eventually(()=>visible("Сверьте данные чертежа"));
-  await eventually(()=>visible("4,1 кг"));
-  if(!(await visible("Отливка по чертежу")))throw new Error("Drawing facts are missing");
-  await clickText(".drawing-action button","Открыть черновой маршрут");
-  await clickText(".operation-actions button","Показать чертёж");
-  await eventually(()=>runJS("document.querySelector('.source-drawer')?.open===true"));
-  await runJS("document.querySelector('[aria-label=\x22Закрыть источник\x22]').click(); true");
-  await eventually(()=>runJS("!document.querySelector('.source-drawer')"));
-  await clickText(".card-tools .back","К деталям");
-  await eventually(()=>runJS("document.querySelector('.quick-search input')?.value==='Корпус 2 ВЧ45' && document.querySelectorAll('.part-table tbody tr').length===1"));
-  await typeValue(".quick-search input","деталь которой нет");
-  await eventually(()=>visible("Детали не найдены"));
-  await clickText(".empty button","Показать все детали");
-  await eventually(()=>runJS("document.querySelectorAll('.part-table tbody tr').length===4"));
-  await viewport(390,844);
-  await runJS("document.querySelector('.page-head input[type=file]').focus();true");
-  await call("Input.dispatchKeyEvent",{type:"rawKeyDown",key:"Tab",code:"Tab",windowsVirtualKeyCode:9});
-  await call("Input.dispatchKeyEvent",{type:"keyUp",key:"Tab",code:"Tab",windowsVirtualKeyCode:9});
-  await eventually(()=>runJS("document.activeElement?.textContent.trim()==='Открыть пример: Вал 1'"));
-  await call("Input.dispatchKeyEvent",{type:"keyDown",key:"Enter",code:"Enter",text:"\r",windowsVirtualKeyCode:13});
-  await call("Input.dispatchKeyEvent",{type:"keyUp",key:"Enter",code:"Enter",windowsVirtualKeyCode:13});
-  await eventually(()=>runJS("document.querySelector('h1')?.textContent==='Вал 1' && document.querySelector('.metadata')?.textContent.includes('00, рис. 1')"));
-  await eventually(()=>runJS(`Boolean(document.querySelector('iframe[src^="/backend/source/"]'))`));
-  await eventually(()=>visible("Сверьте исполнение 00"));
-  await eventually(()=>visible("40xh8x2x9g"));
-  await checkLayout(1440,900,"workflow-drawing");
-  await clickText(".drawing-action button","Открыть черновой маршрут");
-  await eventually(()=>runJS("Boolean(document.querySelector('[data-operation=turn]')?.getBoundingClientRect().width)"));
-  await runJS("document.querySelector('[data-operation=turn]').click();true");
-  await eventually(()=>visible("Оборудование: кандидаты"));
-  if(await visible("Учебный пример"))throw new Error("Time form is visible in the setup stage");
-  await checkLayout(1366,900,"operation-setup-desktop");
-  if(!(await clickText(".pilot-overview button","Выбрать станок и инструмент")))throw new Error("Pilot resource action missing");
-  await eventually(()=>runJS("document.activeElement===document.querySelector('#pilot-resources select')"));
-  if(!(await runJS("document.querySelectorAll('#op-review select').length===0")))throw new Error("Duplicate pilot resource controls");
-  await runJS("document.querySelector('[aria-controls=op-time]').click(); true");
-  await runJS("document.querySelector('#pilot-cutting').open=true;document.querySelector('#pilot-geometry').open=true;true");
-  await eventually(()=>visible("Учебный пример"));
-  await eventually(()=>visible("Для начала расчёта заполните:"));
-  await eventually(()=>visible("Поверхность и переход для операции 010"));
-  await eventually(()=>visible("Отдельное основание Тпз"));
-  if(!(await runJS("document.querySelector('[aria-describedby=turn-missing]')?.disabled")))throw new Error("Missing inputs do not disable turning calculation");
-  await checkLayout(1440,900,"operation-desktop");
-  const sourceInput="#op-time .packet > label > input";
-  const stageDialogs=dialogs;
-  if(!(await typeValue(sourceInput,"Проверка перехода между этапами")))throw new Error("Missing turning parameter source input");
-  for(const width of [1366,390]){
-    await viewport(width,844);
-    for(let theme=0;theme<2;theme++){
-      if(theme)await runJS("document.querySelector('[role=switch]').click();true");
-      await clickText(".operation-actions button","Чертёж и источники");
-      await eventually(()=>runJS("document.querySelector('.pilot-sources')?.open===true"));
-      await checkLayout(width,844,"pilot-sources-"+width+"-"+theme);
-      if(width===390&&!(await runJS("document.querySelector('.pilot-sources').getBoundingClientRect().width>=389"))){
-        console.log("Panel size",await runJS("(()=>{const e=document.querySelector('.pilot-sources'),s=getComputedStyle(e);return {viewport:innerWidth,width:e.getBoundingClientRect().width,computed:s.width,max:s.maxWidth,box:s.boxSizing}})()"));
-        throw new Error("Source panel is not full screen");
-      }
-      await runJS("document.querySelector('[aria-label=\x22Закрыть источник\x22]').click();true");
-      await eventually(()=>runJS("document.activeElement?.textContent.includes('Чертёж и источники')"));
-      if(!(await runJS("document.querySelector("+JSON.stringify(sourceInput)+").value==='Проверка перехода между этапами'")))throw new Error("Sources lost input");
-    }
-    await runJS("document.querySelector('[role=switch]').click();true");
-  }
-  if(process.env.TECHNOAI_TEST_ENGINEERING==="1"){
-    await clickText(".pilot-overview button","Выбрать станок и инструмент");
-    for(let i=0;i<2;i++)await runJS(`(()=>{const s=document.querySelectorAll('#pilot-resources select')[${i}];s.selectedIndex=1;s.dispatchEvent(new Event('change',{bubbles:true}));return true})()`);
-    await clickText(".pilot-overview button","Уточнить исходные данные");
-    const syntheticEvidence=["Учебная поверхность","Учебный переход","Синтетический тест","Учебный паспорт"];
-    for(const [i,val] of syntheticEvidence.entries())await typeValue("#pilot-geometry .fields label:nth-child("+(i+1)+") input",val);
-    await runJS("document.querySelector('#pilot-cutting').open=true;true");
-    for(const [i,val] of ["50","120","90","0.25","2","100","500","400","0.4","10"].entries())
-      await typeValue("#pilot-cutting > .fields label:nth-child("+(i+1)+") input",val);
-    await clickText(".pilot-overview button","Рассчитать Тшт");
-    await eventually(()=>runJS("document.querySelector('.pilot-times').textContent.includes('3,08')"));
-    await typeValue("#pilot-cutting > .fields label:nth-child(8) input","300");
-    await eventually(()=>visible("Требует пересчёта"));
-    await clickText(".pilot-overview button","Пересчитать Тшт");
-    await eventually(()=>runJS("document.querySelector('.pilot-times').textContent.includes('3,96')"));
-    await clickText(".pilot-overview button","Сохранить сверку");
-    await runJS("document.querySelector('#review input[type=checkbox]').click();true");
-    await clickText("#review button","Сохранить сверку");
-    await eventually(()=>visible("Проверка операции и исходные данные сохранены."));
-    await runJS("document.querySelector('[aria-controls=op-time]').click();true");
-    console.log("PILOT_010_OK: scoped resources, grouped inputs, themes, sources, recalculation and real save to test DB");
-  }
-  await checkLayout(320,800,"operation-time-next-narrow");
-  if(!(await clickText("#op-time .stage-next","Далее")))throw new Error("Time is missing its Next button");
-  await eventually(()=>visible("Решение технолога"));
-  await eventually(()=>runJS("document.activeElement?.getAttribute('aria-controls')==='op-review'"));
-  if(dialogs!==stageDialogs)throw new Error("Next unexpectedly asked to discard the input");
-  await runJS("document.querySelector('[aria-controls=op-time]').click(); true");
-  await eventually(()=>runJS("!document.querySelector('#op-time').hidden && document.querySelector("+JSON.stringify(sourceInput)+")?.value==='Проверка перехода между этапами'"));
-  await viewport(1440,900);
-  await clickText(".operation-detail button","Учебный пример");
-  await eventually(async()=>await visible("3,564")&&await visible("4,164"));
-  if(!(await clickText("#op-time .stage-next","Далее")))throw new Error("Could not move from time to review");
-  await eventually(()=>visible("Решение технолога"));
-  if(await visible("Учебный пример"))throw new Error("Time form is visible in the review stage");
-  await typeValue("#review label:nth-of-type(2) textarea","Тестовая несохранённая заметка");
-  await runJS("document.querySelector('[aria-controls=op-time]').click(); true");
-  await eventually(()=>visible("3,564"));
-  await runJS("document.querySelector('[aria-controls=op-review]').click(); true");
-  await eventually(()=>runJS("document.querySelector('#review label:nth-of-type(2) textarea')?.value==='Тестовая несохранённая заметка'"));
-  await viewport(390,844);
-  await eventually(()=>runJS("document.querySelector('.mobile-operation select')?.getBoundingClientRect().width > 0 && !document.querySelector('.operations').getBoundingClientRect().width"));
-  await checkLayout(390,844,"operation-mobile");
-  await checkLayout(320,800,"operation-narrow");
-  const dialogsBefore=dialogs;
-  await runJS("(()=>{const s=document.querySelector('.mobile-operation select');s.selectedIndex=0;s.dispatchEvent(new Event('change',{bubbles:true}));return true;})()");
-  await eventually(()=>dialogs>dialogsBefore);
-  await eventually(()=>runJS("document.querySelector('.mobile-operation select')?.value==='turn'"));
-  if(!(await visible("Решение технолога")))throw new Error("Cancel from mobile picker changed the stage");
-  await clickText(".page-head button","Выгрузка XLSX");
-  await eventually(()=>visible("Несохранённые изменения текущей операции в файл не попадут."));
-  await eventually(()=>runJS("document.querySelector('.export-preview[open] [data-testid=export]')?.textContent.includes('Скачать черновик XLSX')"));
-  await checkLayout(320,800,"workflow-export");
-  await runJS("document.querySelector('[aria-label=\x22Закрыть выгрузку\x22]').click(); true");
-  await eventually(()=>runJS("!document.querySelector('.export-preview')"));
-  await eventually(()=>visible("Не сохранено"));
-  await clickText(".card-tools .back","К деталям");
-  await eventually(()=>visible("Тестовая несохранённая заметка").then(v=>v||runJS("document.querySelector('#review label:nth-of-type(2) textarea')?.value==='Тестовая несохранённая заметка'")));
-  if(dialogs<1)throw new Error("Missing unsaved-operation confirmation");
-  confirmLeave=true;
-  await clickText(".card-tools .back","К деталям");
-  await eventually(()=>runJS("document.querySelectorAll('.part-table tbody tr').length===4"));
-  await viewport(390,844);
-  await clickText(".row-title","Вал 1");
-  await eventually(()=>runJS("document.querySelector('.mobile-operation select')?.options.length===8"));
-  await runJS("(()=>{const s=document.querySelector('.mobile-operation select');s.value='turn';s.dispatchEvent(new Event('change',{bubbles:true}));return true;})()");
-  await eventually(()=>runJS("document.querySelector('.operation-head h2')?.textContent.includes('Точение')"));
-  await runJS("document.querySelector('.operation-pagination button:last-child').click();true");
-  await eventually(()=>runJS("document.querySelector('.operation-head h2')?.textContent.includes('отверстий')"));
-  // Exercise the post-save navigation without writing to the user's local review database.
-  let savedReview;
-  ws.addEventListener("message",e=>{
-    const event=JSON.parse(e.data);
-    if(event.method!=="Fetch.requestPaused")return;
-    const {request,requestId}=event.params;
-    if(request.method!=="POST"){void call("Fetch.continueRequest",{requestId});return;}
-    savedReview=JSON.parse(request.postData);
-    const body=Buffer.from(JSON.stringify({...savedReview,stale:false,updated:"2026-12-12T00:00:00Z"})).toString("base64");
-    void call("Fetch.fulfillRequest",{requestId,responseCode:200,responseHeaders:[{name:"Content-Type",value:"application/json"}],body});
-  });
-  await call("Fetch.enable",{patterns:[{urlPattern:appUrl+"backend/drawings/*/review"}]});
-  await runJS("document.querySelector('[aria-controls=op-review]').click();true");
-  await runJS("(()=>{const box=document.querySelector('#review input[type=checkbox]'); if(!box.checked)box.click(); return true;})()");
-  await clickText("#review button","Сохранить проверку");
-  await eventually(()=>visible("Открыть операцию 020"));
-  if(!savedReview?.checked)throw new Error("Review state was not submitted");
-  await clickText("#review button","Открыть операцию 020");
-  await eventually(()=>runJS("document.querySelector('.operation-head h2')?.textContent.includes('резьб')"));
-  await call("Fetch.disable");
-  await clickText(".side-nav button","Склад");
-  await eventually(()=>visible("Склад инструмента"));
-  await typeValue(".search input","шлиц");
-  await clickText(".search button","Поиск");
-  await eventually(()=>visible("Остаток:"));
-  await clickText(".side-nav button","Припуск");
-  await eventually(()=>visible("Проверка межоперационного припуска"));
-  for (const [i,val] of ["70","70.2","66.1","66.2"].entries())await typeValue(".fields label:nth-child("+(i+1)+") input",val);
-  await clickText(".panel button","Проверить");
-  await eventually(()=>visible("1,9–2,05 мм"));
-  if(!(await sameSize()))throw new Error("Mobile tool page overflows");
-  await clickText(".side-nav button","Справочные нормы");
-  await eventually(()=>visible("Оценить по картам"));
-  await clickText("button","Сверить пример §1.6");
-  await eventually(async()=>await visible("93,86")&&await visible("97,26"));
-  if(process.env.TECHNOAI_TEST_ENGINEERING==="1"){
-    console.log("Browser smoke: automatic engineering");
-    await viewport(1440,900);
-    await clickText(".side-nav button","Разработка");
-    await eventually(()=>runJS("document.querySelector('.engineering select[required]')?.options.length===3"));
-    await clickText(".synthetic-review summary","Учебная проверка техмаршрута · GigaCowork");
-    await clickText(".synthetic-review button","Выдать пакет JSON");
-    await eventually(()=>runJS("document.querySelectorAll('.synthetic-review textarea').length===3"));
-    const packet=await runJS("JSON.parse(document.querySelectorAll('.synthetic-review textarea')[1].value)");
-    const demoReply={version:1,package_id:packet.package_id,fingerprint:packet.fingerprint,synthetic:true,operation:"015",
-      remarks:[{field:"actual_rpm",type:"missing",text:"Учебное замечание об оборотах."},
-              {field:"setup_min",type:"missing_source",text:"Учебное замечание о Тпз."}]};
-    await typeValue(".synthetic-review textarea:not([readonly])",JSON.stringify(demoReply));
-    await clickText(".synthetic-review button","Импортировать замечания");
-    await eventually(()=>visible("Учебное замечание о Тпз."));
-    if(!(await visible("Тшт — —")))throw new Error("Import modified demo time");
-    await typeValue(".synthetic-review input[type=number]","400");
-    await typeValue(".synthetic-review input:not([type=number])","Учебный замер");
-    await clickText(".synthetic-review button","Подтвердить и пересчитать");
-    await eventually(async()=>await visible("Тшт — 3,08 мин")&&await visible("Тпз — не подтверждено"));
-    console.log("SYNTHETIC_REVIEW_OK: manual exchange fixture, explicit confirmation, no setup time");
-    await runJS(`(()=>{const s=document.querySelector(".engineering form select");s.value=[...s.options].find(o=>o.text==="Вал 1").value;s.dispatchEvent(new Event("change",{bubbles:true}));return true})()`);
-    await eventually(()=>runJS("Array.from(document.querySelectorAll('.engineering button')).some(e=>e.textContent==='Построить черновой маршрут'&&!e.disabled)"));
-    await clickText(".engineering button","Построить черновой маршрут");
-    await eventually(()=>visible("проект v1"));
-    await clickText(".eng-tabs button","Маршрут");
-    await runJS("document.querySelector('.engineering section>details').open=true;true");
-    await eventually(()=>visible("Станок — Нет назначения. Инструмент — Нет назначения."));
-    if(await visible("ЗАКЛЕПКИ К ПИЛАМ"))throw new Error("Unclassified stock item shown for operation 005");
-    await checkLayout(320,800,"engineering-summary");
-    await clickText(".eng-tabs button","Маршрут");
-    await eventually(()=>runJS("document.querySelectorAll('.engineering section>details').length>=8"));
-    await clickText(".eng-tabs button","Замечания");
-    await eventually(()=>visible("Центр замечаний"));
-    await clickText(".eng-tabs button","Источники");
-    await eventually(()=>runJS("Boolean(document.querySelector('.engineering iframe'))"));
-    await clickText(".eng-tabs button","Сравнение");
-    await eventually(()=>visible("Варианты назначения оборудования"));
-    await clickText(".eng-tabs button","What-If");
-    await runJS("document.querySelector('.engineering fieldset input').click();true");
-    await clickText(".engineering button","Рассчитать симуляцию");
-    await eventually(()=>visible("ещё не сохранён"));
-    await checkLayout(390,844,"engineering-preview");
-    await clickText(".engineering button","Отменить симуляцию");
-    await eventually(()=>visible("Моделирование условий"));
-    await runJS("document.querySelector('.engineering fieldset input').click();true");
-    await clickText(".engineering button","Рассчитать симуляцию");
-    await eventually(()=>visible("ещё не сохранён"));
-    await clickText(".engineering button","Применить как новую версию");
-    await eventually(()=>visible("проект v2"));
-    await clickText(".eng-tabs button","What-If");
-    await runJS(`(()=>{const s=[...document.querySelectorAll(".engineering section select")][0];s.value="profile";s.dispatchEvent(new Event("change",{bubbles:true}));return true})()`);
-    await runJS(`(()=>{const s=[...document.querySelectorAll(".engineering section select")][1];s.value="demo-limited";s.dispatchEvent(new Event("change",{bubbles:true}));return true})()`);
-    await clickText(".engineering button","Рассчитать симуляцию");
-    await eventually(()=>runJS("[...document.querySelectorAll('.engineering button')].some(b=>b.textContent.trim()==='Применить как новую версию'&&!b.disabled)"));
-    if(!(await visible("Ограниченный парк (синтетическое)")))throw new Error("Profile switch preview missing");
-    await clickText(".engineering button","Применить как новую версию");
-    await eventually(()=>visible("проект v3"));
-    const versionSelect=(version)=>runJS(`(()=>{const s=[...document.querySelectorAll(".engineering .card-tools select")][1];s.value="${version}";s.dispatchEvent(new Event("change",{bubbles:true}));return true})()`);
-    await versionSelect(1);
-    await eventually(()=>visible("Историческая версия"));
-    await versionSelect(3);
-    await eventually(()=>visible("проект v3"));
-    await clickText(".engineering button","Предпросмотр XLSX");
-    await eventually(()=>visible("Скачать проект XLSX"));
-    const saved=await fetch(appUrl+"backend/project/work").then(r=>r.json());
-    const exported=await fetch(appUrl+"backend/project/work/"+saved[0].id+"/export.xlsx?version=3");
-    if(!exported.ok||Buffer.from(await exported.arrayBuffer()).subarray(0,2).toString()!=="PK")throw new Error("Engineering XLSX failed");
-    await clickText(".engineering button","Скачать проект XLSX");
-    await eventually(()=>runJS("[...document.querySelectorAll('.engineering button')].some(b=>b.textContent.trim()==='Настроить операции вручную'&&!b.disabled)"));
-    await clickText(".engineering button","Настроить операции вручную");
-    await eventually(()=>visible("Чертёж и факты"));
-    console.log("ENGINEERING_OK: Valve 1, results, PDF, issues, comparison, cancel/apply, profile switch and XLSX");
+  await clickRole("Склад инструмента");
+  await eventually(()=>visible("Склад инструмента")&&runJS("!!document.querySelector('input[type=search],.search input')"));
+  await typeInto(".search input","метчик m12");
+  await eventually(()=>runJS("/Найдено\\s*\\d+/.test(document.body.innerText)&&document.body.innerText.includes('МЕТЧИК')"));
+  await runJS("[...document.querySelectorAll('.side button')].filter(b=>b.textContent.trim()==='Оборудование').pop().click()");
+  await eventually(()=>runJS("document.querySelector('main h1,.main h1')?.textContent.includes('Оборудование предприятия')"));
+  await typeInto(".search input","16к20");
+  await eventually(()=>visible("16К20"));
+  for(const theme of ["Светлая","Тёмная"]){
+    await clickRole(theme);
+    const want=theme==="Светлая"?"light":"dark";
+    await eventually(()=>runJS("document.documentElement.dataset.theme==="+JSON.stringify(want)));
   }
   if(browserExceptions.length)throw new Error("Page exceptions: "+browserExceptions.join(" / "));
-  console.log("BROWSER_OK: catalog/search/empty results, 1440/390/320 px, filter persistence, PDF drawer, drawing data, confirmation, Excel, times, guided drawing and export, missing inputs, operation stages, mobile picker, stock and allowance");
-  }
-
+  console.log("BROWSER_OK: start, project of 4 parts, autopass, step 3 proposals and primary button, route reorder menu, 1440/1100/820 px, stock search, machine search, light/dark themes");
 } finally {
   if(browserError && process.env.TECHNOAI_TEST_DEBUG==="1")console.log("Headless diagnostics:",browserError);
   ws?.close(); child.kill();
@@ -377,3 +103,4 @@ try{
     try{await rm(dir,{recursive:true,force:true,maxRetries:3,retryDelay:120});}catch{}
   }
 }
+

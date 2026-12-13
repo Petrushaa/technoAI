@@ -1,0 +1,67 @@
+"""Выгрузки проекта: сводная Тшт/Тпз по всем деталям и XLSX по детали."""
+from .export import xlsx
+from .workspace import STEPS, STEP_TITLE
+
+STATUS = {"auto": "посчитано программой", "edited": "изменено технологом", "confirmed": "сверено",
+          "agent": "предложено агентом", "skipped": "оставлено пустым", "empty": "нет данных"}
+
+
+def _src(f):
+    s = f.get("source") or {}
+    return " · ".join(str(x) for x in (s.get("file"), s.get("section"), s.get("excerpt")) if x) or ""
+
+
+def _draft(ws, pid):
+    ov = ws.overview(pid)
+    return ov, (ov["stats"]["confirmed_ops"] < ov["stats"]["ops"] or ov["problems"])
+
+
+def summary_workbook(ws, pid):
+    ov, draft = _draft(ws, pid)
+    p = ov["params"]
+    head = [["TechnoAI — сводная норм времени", ov["project"]["name"]],
+            ["Статус", "ЧЕРНОВИК, требует проверки технологом" if draft else "Сверено технологом"],
+            ["Тип производства", p.get("production") or ""], ["Коэффициент загрузки", p.get("load_factor") or ""],
+            ["Размер партии", p.get("batch") or "не задан (в ТЗ нет)"], [],
+            ["Деталь", "Операция", "Наименование", "Станок", "То, мин", "Тв, мин", "а, %", "Тшт, мин", "Тпз, мин",
+             "Тшт-к, мин", "Статус Тшт", "Статус Тпз"]]
+    rows = []
+    for part in ov["parts"]:
+        st = ws.state(pid, part["id"])
+        f8 = st["steps"].get("8", {}).get("fields", {})
+        f7 = st["steps"].get("7", {}).get("fields", {})
+        for op in ws.operations(pid, part["id"], st):
+            o = op["id"]
+            g = lambda k: (f8.get(f"{o}:{k}") or {}).get("value")
+            machine = ((f7.get(f"{o}:line") or {}).get("parts") or {}).get("machine") or {}
+            rows.append([part["title"], op["number"], op["title"], machine.get("model") or "", g("to"), g("tv"), g("a"),
+                         g("tsht"), g("tpz"), g("tshtk"),
+                         STATUS.get((f8.get(f"{o}:tsht") or {}).get("status"), "не посчитано"),
+                         STATUS.get((f8.get(f"{o}:tpz") or {}).get("status"), "не посчитано")])
+    return xlsx([("Тшт и Тпз", head + rows)])
+
+
+def part_workbook(ws, pid, part):
+    ov, draft = _draft(ws, pid)
+    st = ws.state(pid, part)
+    title = next((p["title"] for p in ov["parts"] if p["id"] == part), part)
+    sheets = []
+    summary = [["Деталь", title], ["Статус", "ЧЕРНОВИК, требует проверки технологом" if draft else "Сверено"], [],
+               ["Шаг", "Состояние"]]
+    view_steps = next(p["steps"] for p in ov["parts"] if p["id"] == part)
+    summary += [[f'{s["n"]} {s["title"]}', s["label"]] for s in view_steps]
+    sheets.append(("Сводка", summary))
+    for n, _, title_ in STEPS:
+        v = ws.step_view(pid, part, n)
+        rows = [["Поле", "Значение", "Ед.", "Состояние", "Было", "Источник", "Формула", "Причина пустого"]]
+        for f in v["fields"]:
+            val = f["value"]
+            if f["kind"] in ("machine", "tool") and f.get("options"):
+                val = next((c["label"] for c in f["options"] if c["key"] == val), val)
+            rows.append([f["label"], val, f.get("unit") or "", STATUS.get(f["status"], f["status"]), f.get("was"),
+                         _src(f), f.get("formula") or "", f.get("reason") or ""])
+        sheets.append((f"{n} {title_}"[:31], rows))
+    return xlsx(sheets)
+
+
+__all__ = ["summary_workbook", "part_workbook", "STEP_TITLE"]

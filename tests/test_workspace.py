@@ -1,0 +1,161 @@
+"""Проект из нескольких деталей, редактируемые склад и оборудование. Все записи — во временной базе."""
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend import main, plant_api, workspace_api
+from backend.plant_store import PlantStore, filter_machines, filter_stock, fits, matches, split_unit, tool_kind
+from backend.sources import bundle
+from backend.workspace import Workspace
+
+
+@pytest.fixture
+def client(tmp_path):
+    db = tmp_path / "ws.sqlite3"
+    old = plant_api.STORE, workspace_api.WS
+    plant_api.STORE = PlantStore(db, bundle)
+    workspace_api.WS = Workspace(db, bundle, plant_api.STORE)
+    with TestClient(main.app, base_url="http://127.0.0.1") as session:
+        yield session
+    plant_api.STORE, workspace_api.WS = old
+
+
+def kit_present():
+    return len(bundle()["drawings"]) >= 4
+
+
+needs_kit = pytest.mark.skipif(not kit_present(), reason="Нужен комплект задания в «Приложение к заданию»")
+
+
+def test_search_normalizes_lookalike_letters_and_separators():
+    assert matches("метчик m12", "МЕТЧИК 4060 М12х1,5")
+    assert matches("16к20", "16К20")
+    assert matches("16x20", "АЛМАЗНАЯ ГОЛОВКА 16х20х80")
+    assert not matches("сверло 10", "МЕТЧИК М10")
+
+
+def test_unit_and_kind_from_stock_name():
+    assert split_unit("МЕТЧИК М12х1,5, шт") == ("МЕТЧИК М12х1,5", "шт")
+    assert split_unit("АБРАЗИВНАЯ ПОДУШКА VF320, м") == ("АБРАЗИВНАЯ ПОДУШКА VF320", "м")
+    assert tool_kind("СВЕРЛО 10,0") == "drill"
+    assert tool_kind("ПЛАСТ.ТВ.СПЛ. CNMG") == "insert"
+
+
+def test_fit_is_unknown_without_envelope_and_checked_with_it():
+    assert fits({}, 50, 100) is None
+    assert fits({"max_diameter_mm": 200, "max_length_mm": 380}, 150, 300) is True
+    assert fits({"max_diameter_mm": 200, "max_length_mm": 380}, 150, 500) is False
+    assert fits({"max_part_mm": "600×500×440"}, 300, 550) is True
+    items = [{"key": "a", "model": "A", "kind": "turning", "available": True, "quantity": 1, "max_diameter_mm": 100},
+             {"key": "b", "model": "B", "kind": "turning", "available": True, "quantity": 1}]
+    assert [m["key"] for m in filter_machines(items, diameter=150)] == ["b"]
+    assert filter_stock([{"name": "x", "quantity": 0}], in_stock=True) == []
+
+
+@needs_kit
+def test_machine_catalog_parsed_from_pdf(client):
+    data = client.get("/api/plant/machines?q=16к20").json()
+    assert data["found"] >= 1 and all("16К20" in m["model"] for m in data["items"])
+    cnc = client.get("/api/plant/machines?cnc=true").json()
+    assert cnc["found"] >= 50
+    okuma = next(m for m in cnc["items"] if m["model"] == "GENOS L200E-M")
+    assert okuma["max_diameter_mm"] == 200 and okuma["max_length_mm"] == 380 and okuma["quantity"] == 2
+
+
+@needs_kit
+def test_stock_adjust_undo_reset_and_history(client):
+    item = client.get("/api/plant/stock?q=метчик m12&in_stock=true").json()["items"][0]
+    q0 = item["quantity"]
+    up = client.post(f"/api/plant/stock/{item['key']}/adjust", json={"delta": 1}).json()
+    assert up["quantity"] == q0 + 1 and up["edited"] and up["was"]["quantity"] == q0
+    down = client.post(f"/api/plant/stock/{item['key']}/adjust", json={"delta": -1000}).json()
+    assert down["quantity"] == 0
+    assert client.post("/api/plant/stock/undo").status_code == 200
+    assert client.get("/api/plant/stock?q=" + item["name"]).json()["items"][0]["quantity"] == q0 + 1
+    back = client.post(f"/api/plant/stock/{item['key']}/reset").json()
+    assert back["quantity"] == q0 and not back["edited"]
+    assert len(client.get(f"/api/plant/stock/history?key={item['key']}").json()) >= 3
+    assert client.post(f"/api/plant/stock/{item['key']}/adjust", json={"delta": 1}).status_code == 200
+    assert client.patch(f"/api/plant/stock/{item['key']}", json={"quantity": -1}).status_code == 422
+
+
+@needs_kit
+def test_machine_add_edit_withdraw_delete(client):
+    m = client.post("/api/plant/machines", json={"name": "Тестовый токарный", "model": "QQTEST77", "quantity": 1,
+                                                  "kind": "turning", "max_diameter_mm": 300}).json()
+    assert m["added"] and m["quantity"] == 1
+    m = client.patch(f"/api/plant/machines/{m['key']}", json={"available": False, "max_length_mm": 900}).json()
+    assert m["available"] is False and m["max_length_mm"] == 900
+    assert not client.get("/api/plant/machines?q=QQTEST77&working=true").json()["found"]
+    assert client.delete(f"/api/plant/machines/{m['key']}").status_code == 200
+    assert not client.get("/api/plant/machines?q=QQTEST77").json()["found"]
+
+
+@needs_kit
+def test_project_autopass_formulas_and_recheck(client):
+    ov = client.post("/api/ws/projects", json={"name": "Тест"}).json()
+    pid = ov["project"]["id"]
+    assert [p["title"] for p in ov["parts"]] == ["Вал 1", "Вал 2", "Корпус 1", "Корпус 2"]
+    assert ov["problems"][0]["field"] == "batch"
+    ov = client.post(f"/api/ws/projects/{pid}/run").json()
+    assert all(s["state"] != "new" for p in ov["parts"] for s in p["steps"])
+    part = ov["parts"][0]["id"]
+    u = f"/api/ws/projects/{pid}/parts/{part}/steps"
+
+    # Нормативы без таблицы — пустые с причиной, не ноль.
+    s8 = client.get(f"{u}/8").json()
+    tv = next(f for f in s8["fields"] if f["id"] == "turn:tv")
+    assert tv["value"] is None and "не внесена" in tv["reason"]
+
+    for k, v in (("turn:d", 60), ("turn:l", 120), ("turn:i", 2), ("turn:s", .3), ("turn:v", 90)):
+        assert client.post(f"{u}/6/value", json={"field": k, "value": v}).status_code == 200
+    s6 = client.get(f"{u}/6").json()
+    assert next(f for f in s6["fields"] if f["id"] == "turn:n")["value"] == 477
+    for k, v in (("turn:tv", .5), ("turn:a", 8), ("turn:tpz", 17)):
+        client.post(f"{u}/8/value", json={"field": k, "value": v})
+    vals = {f["id"]: f["value"] for f in client.get(f"{u}/8").json()["fields"]}
+    assert vals["turn:to"] == pytest.approx(1.677, abs=1e-3)
+    assert vals["turn:tsht"] == pytest.approx(2.35, abs=1e-2)   # Тпз в Тшт не входит
+    assert vals["turn:tshtk"] is None                           # партия не задана
+    client.patch(f"/api/ws/projects/{pid}", json={"batch": 5})
+    vals = {f["id"]: f["value"] for f in client.get(f"{u}/8").json()["fields"]}
+    assert vals["turn:tshtk"] == pytest.approx(2.35 + 17 / 5, abs=1e-2)
+
+    client.post(f"{u}/8/confirm", json={})
+    client.post(f"{u}/6/value", json={"field": "turn:v", "value": 100})
+    assert client.get(f"{u}/8").json()["step"]["state"] == "recheck"
+
+    # Инструмент закончился на складе — шаг 5 требует повторной сверки.
+    s5 = client.get(f"{u}/5").json()
+    tool = next(f for f in s5["fields"] if f["id"] == "turn:choice")["value"]
+    client.post(f"{u}/5/confirm", json={})
+    client.patch(f"/api/plant/stock/{tool}", json={"quantity": 0})
+    assert client.get(f"{u}/5").json()["step"]["state"] == "recheck"
+
+    x = client.get(f"/api/ws/projects/{pid}/export/summary.xlsx")
+    assert x.status_code == 200 and x.content[:2] == b"PK"
+    assert client.get(f"/api/ws/projects/{pid}/parts/{part}/export.xlsx").content[:2] == b"PK"
+
+
+@needs_kit
+def test_threads_matched_to_taps_and_agent_limited_to_candidates(client):
+    pid = client.post("/api/ws/projects", json={"name": "Т"}).json()["project"]["id"]
+    ov = client.post(f"/api/ws/projects/{pid}/run").json()
+    korpus = next(p for p in ov["parts"] if p["title"] == "Корпус 1")["id"]
+    u = f"/api/ws/projects/{pid}/parts/{korpus}/steps"
+    thread = next(f for f in client.get(f"{u}/5").json()["fields"] if f["id"] == "thread:choice")
+    label = next(o["label"] for o in thread["options"] if o["key"] == thread["value"])
+    assert "М" in label.upper() and any(t in label.replace(" ", "") for t in ("10", "12", "18"))
+
+    packet = client.get(f"{u}/3/agent-packet").json()
+    assert packet["agent"] == "GigaCowork" and packet["data"]["fields"]
+    f = next(x for x in packet["data"]["fields"] if x.get("candidates") and len(x["candidates"]) > 1)
+    reply = {"recommendations": [{"operation": f["operation"], "key": f["candidates"][1]["key"], "reason": "тест"},
+                                 {"operation": f["operation"], "key": "чужой-станок"}]}
+    r = client.post(f"{u}/3/agent-reply", json={"reply": json.dumps(reply)}).json()
+    assert r["result"]["applied"] == [f["id"]] and len(r["result"]["rejected"]) == 1
+    field = next(x for x in r["view"]["fields"] if x["id"] == f["id"])
+    assert field["proposal"]["by"] == "agent" and field["value"] != field["proposal"]["key"]
+    assert client.post(f"{u}/3/accept", json={"field": f["id"]}).status_code == 200
+    assert client.post(f"{u}/3/agent-reply", json={"reply": "не json"}).status_code == 422

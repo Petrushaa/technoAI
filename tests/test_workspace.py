@@ -159,3 +159,85 @@ def test_threads_matched_to_taps_and_agent_limited_to_candidates(client):
     assert field["proposal"]["by"] == "agent" and field["value"] != field["proposal"]["key"]
     assert client.post(f"{u}/3/accept", json={"field": f["id"]}).status_code == 200
     assert client.post(f"{u}/3/agent-reply", json={"reply": "не json"}).status_code == 422
+
+@needs_kit
+def test_actual_spindle_speed_survives_recalculation(client):
+    project = client.post("/api/ws/projects", json={"name":"RPM QA"}).json()
+    root = "/api/ws/projects/" + project["project"]["id"]
+    part = next(p["id"] for p in project["parts"] if p["title"] == "Вал 1")
+    path = f"{root}/parts/{part}/steps"
+    assert client.post(f"{path}/8/compute").status_code == 200
+
+    def write(step, key, value):
+        return client.post(f"{path}/{step}/value", json={"field": f"turn:{key}", "value":value,
+                                                         "note":"Учебные значения, не нормативы"})
+
+    def read(step, key):
+        return next(f for f in client.get(f"{path}/{step}").json()["fields"] if f["id"] == f"turn:{key}")
+
+    for k, v in (("d",40),("l",60),("i",1),("s",.2),("v",60),("n",300)):
+        assert write(6,k,v).status_code == 200
+    assert read(6,"n")["value"] == 300
+    assert read(6,"n")["n_calc"] == 477
+    assert read(6,"n")["n_actual"] == 300
+    assert read(8,"to")["value"] == 1
+    assert write(6,"n",0).status_code == 422
+    for k,v in (("tv",.4),("a",5),("tpz",8)):
+        assert write(8,k,v).status_code == 200
+    assert read(8,"tsht")["value"] == 1.47
+    assert client.post(f"{path}/8/confirm", json={"fields":["turn:tsht","turn:tpz"]}).status_code == 200
+    assert read(8,"tsht")["status"] == "confirmed"
+    assert client.get(root).json()["stats"]["confirmed_ops"] == 1
+    assert client.post(f"{path}/8/skip", json={"field":"turn:tpz","reason":"Нет утверждённого источника"}).status_code == 200
+    assert client.get(root).json()["stats"]["confirmed_ops"] == 0
+
+    # Изменение подачи и длины может оставить то же округлённое время,
+    # но подтверждение старых входов больше не должно действовать.
+    assert write(6,"l",60.001).status_code == 200
+    assert read(8,"tsht")["status"] != "confirmed"
+    assert client.post(f"{path}/8/compute").status_code == 200
+    assert read(6,"n")["value"] == 300
+    assert write(6,"n",None).status_code == 200
+    assert read(6,"n")["value"] == 477
+    assert read(6,"n")["n_actual"] is None
+    assert read(8,"tsht")["time_basis"] == "calculated_rpm"
+    assert client.post(f"{path}/8/confirm", json={"fields":["turn:tsht"]}).status_code == 200
+    assert read(8,"tsht")["status"] != "confirmed"
+    assert write(6,"s",None).status_code == 200
+    assert read(8,"to")["value"] is None
+    assert read(8,"tsht")["value"] is None
+
+
+@needs_kit
+def test_upload_without_factory_documents_does_not_invent_provenance(client):
+    from backend.sources import FOLDER
+
+    shaft = next(FOLDER.glob("Вал 1*.pdf"))
+    project = client.post("/api/ws/projects/upload", data={"name": "Проверка источника"},
+                          files={"files": (shaft.name, shaft.read_bytes(), "application/pdf")}).json()
+    pid, part = project["project"]["id"], project["parts"][0]["id"]
+    step = client.post(f"/api/ws/projects/{pid}/parts/{part}/steps/1/compute").json()
+    fields = {f["id"]: f for f in step["fields"]}
+    assert fields["workshop"]["source"] is None
+    assert fields["workshop"]["value"] is None
+    assert fields["blank_type"]["source"]["file"] == shaft.name
+    assert "из легированной стали" not in fields["blank_type"]["value"]
+
+
+def test_turning_candidates_exclude_known_bad_fit_but_never_confirm_setup():
+    class FakePlant:
+        def all(self, kind):
+            defaults = {"kind": "turning", "available": True, "quantity": 1, "name": "Станок"}
+            return [{**defaults, "key": "small", "model": "Small", "max_diameter_mm": 35, "max_length_mm": 100},
+                    {**defaults, "key": "large", "model": "Large", "max_diameter_mm": 60, "max_length_mm": 100},
+                    {**defaults, "key": "unknown", "model": "Unknown", "max_diameter_mm": 70}]
+
+    class ToolingWorkspace(Workspace):
+        @property
+        def plant(self):
+            return FakePlant()
+
+    ws = ToolingWorkspace(None, None, None)
+    candidates = ws.machine_candidates("turn", "shaft", {}, blank_d=40, blank_l=70)
+    assert [(c["key"], c["envelope_check"], c["setup_verified"]) for c in candidates] == [
+        ("large", "dimensions_pass", False), ("unknown", "unverified", False)]

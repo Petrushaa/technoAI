@@ -104,6 +104,16 @@ _SINGLE = re.compile(r"\s*[:=]?\s*(?:[ø⌀∅φф]\s*)?" + _NUMBER + _UNIT
 _DIAMETER_MARK = re.compile(r"^\s*[ø⌀∅φф]\s*")
 
 
+def diameter_conflict(row):
+    """Detect plain numeric readings that disagree with a literal diameter callout."""
+    if row.get("kind") not in {"dimension", "part_outer_diameter"}:
+        return False
+    evidence = row.get("evidence", "").casefold()
+    measured = _SINGLE.fullmatch(evidence) if _DIAMETER_MARK.match(evidence) else None
+    claimed = _SINGLE.fullmatch(row.get("value", "").casefold())
+    return bool(measured and claimed and _number(measured[1]) != _number(claimed[1]))
+
+
 def _envelope(rows, count):
     """Use only model-identified exterior/overall callouts with legible printed values."""
     candidates = {}

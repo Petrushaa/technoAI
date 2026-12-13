@@ -69,6 +69,8 @@ export default function Page() {
   const [palette, setPalette] = useState(false);
   const [toastMsg, setToast] = useState(null);
   const [running, setRunning] = useState(false);
+  const batchRunning = useRef(false);
+  const [calculationVersion, setCalculationVersion] = useState(0);
   const [focus, setFocus] = useState(null);
   const [sideOpen, setSideOpen] = useState(false);
   const [ready, setReady] = useState(false);
@@ -183,10 +185,21 @@ export default function Page() {
     go({type: "drawing", part: id, file: s.file, page: s.page || 1, excerpt: s.excerpt, back: view});
   };
   const runAll = async () => {
+    if (batchRunning.current || !pid) return;
+    batchRunning.current = true;
     setRunning(true);
-    try { setOv(await post(`/api/ws/projects/${pid}/run`)); toast("Все детали посчитаны. Осталось сверить шаги и ответить на вопросы."); }
-    catch (e) { toast(e.message, true); }
-    finally { setRunning(false); }
+    try {
+      await trackSave(async () => {
+        if (hasDirty()) {
+          toast("Сначала сохраните или исправьте изменения на открытом этапе.", true);
+          return;
+        }
+        setOv(await post(`/api/ws/projects/${pid}/run`));
+        setCalculationVersion(v => v + 1);
+        toast("Черновики обновлены. Сверьте этапы и ответьте на вопросы.");
+      });
+    } catch (e) { toast(e.message, true); }
+    finally { batchRunning.current = false; setRunning(false); }
   };
 
   useEffect(() => {
@@ -236,7 +249,7 @@ export default function Page() {
         onProblems={() => go({type: "problems"})} onGo={type => go({type})}/>;
       case "problems": return <ProblemsView ov={ov} onOpenStep={openStep} onTask={() => go({type: "task"})}/>;
       case "step": return <StepView key={[pid, view.part, view.n].join(":")} pid={pid} part={view.part} n={view.n} focus={focus} setDirty={setDirty} hasDirty={hasDirty} trackSave={trackSave} toast={toast}
-        parts={ov.parts} onPart={openPart}
+        parts={ov.parts} onPart={openPart} calculationVersion={calculationVersion} batchRunning={running}
         onGo={(n, field) => n === "release" ? go({type: "release"}) : openStep(view.part, n, field)}
         captureAdvance={() => {
           const from = transitionId.current;

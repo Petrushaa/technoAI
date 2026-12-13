@@ -119,6 +119,9 @@ def drawing_facts(d):
     facts = {}
     m = re.search(r"(Сталь\s+\S+\s+ГОСТ\s+[\d-]+|ВЧ\s?\d+\s+ГОСТ\s+[\d-]+|СЧ\s?\d+\s+ГОСТ\s+[\d-]+)", text)
     facts["material"] = re.sub(r"\s+", " ", m.group(1)) if m else None
+    material = facts["material"]
+    facts["material_page"] = next((i for i, page in enumerate(d["pages"], 1)
+                                   if material and material in " ".join(page.split())), None)
     m = re.search(r"(\d+,\d+)\s*(?:Борисов|[А-ЯЁ][а-яё]+\s[А-ЯЁ]\.)", text)
     facts["mass_kg"] = num(m.group(1)) if m else None
     m = re.search(r"Точность отливки\s+([\d\-]+)\s+см\s+([\d,]+)", text)
@@ -522,6 +525,12 @@ class Workspace:
                         keep["formula"] = None
                     keep.pop("geometry_note", None)
                     keep["source"] = prev.get("source")
+                if n == 1 and f["id"] == "material" and (prev.get("drawing_ocr") or f.get("drawing_ocr")):
+                    keep["source"] = prev.get("source")
+                    if prev.get("drawing_ocr"):
+                        keep["drawing_ocr"] = prev["drawing_ocr"]
+                    else:
+                        keep.pop("drawing_ocr", None)
                 if n == 1 and f["id"] in {"blank_d", "blank_l", "blank_section"}:
                     if prev.get("drawing_ocr") and prev["status"] == "confirmed":
                         keep["drawing_ocr"] = prev["drawing_ocr"]
@@ -566,13 +575,19 @@ class Workspace:
     # Шаг 1 — заготовка
     def _step1(self, pid, part, d, data, facts, ptype, params, st):
         route = self.route(part)
-        dsrc = src(d["name"], "основная надпись и ТТ", facts.get("material"), 1, d["id"])
+        dsrc = src(d["name"], "Материал в тексте чертежа", facts.get("material"), facts.get("material_page"), d["id"]) if facts.get("material") else None
         caps = (data.get("curated") or {}).get(".doc")
         caps_id = next((f["id"] for f in data.get("files", []) if f["name"] == caps), None)
         material = facts.get("material")
+        vision = st.get("drawing_vision") or {}
+        optical = part_geometry.ocr_material(vision) if vision.get("document_hash") == d.get("sha256") else None
         def capabilities(section, excerpt=None):
             return src(caps, section, excerpt, file_id=caps_id) if caps else None
-        out = [field("material", "Материал", facts.get("material"), "", dsrc, kind="text", required=True)]
+        material_field = field("material", "Материал", material, "", dsrc, kind="text", required=True)
+        if not material and optical:
+            material_field.update(value=optical["value"], status="agent", drawing_ocr={**optical, "basis": "explicit_reading"},
+                                  source=src(d["name"], "С чертежа (ИИ, нужна сверка)", optical["evidence"], optical["page"], d["id"]))
+        out = [material_field]
         if ptype == "housing":
             out += [
                 field("blank_type", "Вид заготовки", "Отливка из высокопрочного чугуна" if
@@ -595,7 +610,7 @@ class Workspace:
                 field("blank_type", "Вид заготовки",
                       "Круглый прокат: " + material if (material or "").startswith("Сталь") else None, "",
                       src(d["name"], "материал с чертежа; вид заготовки — кандидат для сверки",
-                          material, 1, d["id"]) if material else None, kind="text", required=True,
+                          material, facts.get("material_page"), d["id"]) if material else None, kind="text", required=True,
                       options=[("Круглый прокат: " + material) if material else "Круглый прокат", "Поковка"],
                       reason="Уточните материал и подходящую заготовку по чертежу."),
                 field("workshop", "Где получаем заготовку",
@@ -1192,6 +1207,8 @@ class Workspace:
         step = st["steps"].get(str(n))
         if not step:
             raise KeyError(n)
+        if n >= 2 and not self.operations(pid, part, st):
+            raise ValueError("Нет операций для сверки. Добавьте операции на этапе 2.")
         if n in (7, 8):
             st = self.compute(pid, part, n, st)
             step = st["steps"][str(n)]
@@ -1279,12 +1296,12 @@ class Workspace:
         return {"applied": applied, "rejected": rejected}
 
     # ---------- обзор ----------
-    def step_status(self, st, n):
+    def step_status(self, st, n, operations):
         s = st["steps"].get(str(n))
         if not s or not s.get("computed_at"):
             return {"state": "new", "label": "Не начат", "questions": 0}
         fields = list(s["fields"].values())
-        if n in (7, 8) and not any(f.get("op") for f in fields):
+        if n >= 2 and (not operations or (n in (7, 8) and not any(f.get("op") for f in fields))):
             return {"state": "questions", "label": "Нет операций для сверки", "questions": 1,
                     "why": "Добавьте операции на этапе 2."}
         if n == 7:
@@ -1339,10 +1356,14 @@ class Workspace:
                 continue
             d = names[part]
             st = self.state(pid, part)
+            ops = self.operations(pid, part, st) if st["steps"] else []
             pi = self.plant_issues(st)
             steps = []
             for n, key, title in STEPS:
-                s = self.step_status(st, n)
+                s = self.step_status(st, n, ops)
+                if n == 2 and s["label"] == "Нет операций для сверки":
+                    problems.append({"part": part, "part_title": part_title(d), "step": n, "step_title": title,
+                                     "field": None, "label": "Маршрут", "text": s["why"], "kind": "empty"})
                 mine = [x for x in pi if x["step"] == n]
                 if mine and s["state"] != "new":
                     s = {"state": "recheck", "label": "Требует повторной сверки", "questions": len(mine), "why": mine[0]["text"]}
@@ -1360,7 +1381,6 @@ class Workspace:
                     problems.append({"part": part, "part_title": part_title(d), "step": n, "step_title": title,
                                      "field": x["field"], "label": fields.get(x["field"], {}).get("label", ""),
                                      "text": x["text"], "kind": "recheck"})
-            ops = self.operations(pid, part, st) if st["steps"] else []
             norm_fields = st["steps"].get("8", {}).get("fields", {})
             part_confirmed_ops = 0
             for op in ops:
@@ -1406,7 +1426,8 @@ class Workspace:
         st = self.state(pid, part)
         d, data, facts, ptype = self.part_info(pid, part)
         s = st["steps"].get(str(n))
-        status = self.step_status(st, n)
+        operations = self.operations(pid, part, st)
+        status = self.step_status(st, n, operations)
         all_pi = self.plant_issues(st)
         pi = [x for x in all_pi if x["step"] == n]
         if pi and status["state"] != "new":
@@ -1442,14 +1463,17 @@ class Workspace:
                 fields.sort(key=lambda f: (order.get(f["op"], 0), not f.get("context_only")))
         part_steps = []
         for k, key, title in STEPS:
-            ks = self.step_status(st, k)
+            ks = self.step_status(st, k, operations)
             mine = [x for x in all_pi if x["step"] == k]
             if mine and ks["state"] != "new":
                 ks = {"state": "recheck", "label": "Требует повторной сверки", "questions": len(mine), "why": mine[0]["text"]}
             part_steps.append({"n": k, "key": key, "title": title, **ks})
         equipment_count, signature = self.equipment_state() if n == 3 else (None, None)
-        mass = st["steps"].get("1", {}).get("fields", {}).get("mass")
-        return {"mass_preview": None if mass is None else {
+        first = st["steps"].get("1", {}).get("fields", {})
+        mass, material = first.get("mass"), first.get("material")
+        return {"material_preview": None if material is None else {
+                    "value": material["value"], "draft": material["status"] == "agent", "stale": bool(material.get("recheck"))},
+                "mass_preview": None if mass is None else {
                     "value": mass["value"], "estimate": bool(mass.get("geometry_sig")), "stale": bool(mass.get("recheck"))},
                 "stock_stale": n == 5 and self._kit_plant.revision("stock") != (s or {}).get("stock_revision"),
                 "equipment_count": equipment_count,
@@ -1458,7 +1482,7 @@ class Workspace:
                 "part_steps": part_steps,
                 "step": {"n": n, "title": STEP_TITLE[n], **status,
                          "computed_at": s and s.get("computed_at"), "confirmed_at": s and s.get("confirmed_at")},
-                "fields": fields, "operations": self.operations(pid, part, st),
+                "fields": fields, "operations": operations,
                 "remarks": (s or {}).get("remarks") or [],
                 "drawing_vision": st.get("drawing_vision") if n in (1, 2) else None}
 
@@ -1472,7 +1496,8 @@ class Workspace:
                                 "blank_dimensions": found}
         first = st["steps"].get("1", {})
         mass_reading, _ = part_geometry.ocr_mass(result)
-        if found or mass_reading or any(f.get("drawing_ocr") for f in first.get("fields", {}).values()):
+        if found or mass_reading or part_geometry.ocr_material(result) or any(
+                f.get("drawing_ocr") for f in first.get("fields", {}).values()):
             st = self.compute(pid, part, 1, st)
             for n in (3, 7):
                 if str(n) in st["steps"]:

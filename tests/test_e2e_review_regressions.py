@@ -57,10 +57,10 @@ def test_time_from_card_and_calculated_total_confirm_in_one_action(client):
     assert client.get(project).json()["stats"]["confirmed_ops"] == 2
 
 
-def test_no_route_cannot_confirm_route_or_time_even_in_old_state(client):
+def test_no_route_cannot_confirm_any_route_stage_even_in_old_state(client):
     project, base = setup(client)
     assert client.put(f"{base}/operations", json={"operations":[]}).status_code == 200
-    for n in (7, 8):
+    for n in range(2, 9):
         url = f"{base}/steps/{n}"
         view = client.post(url+"/compute").json()
         assert view["step"]["state"] == "questions" and not view["operations"]
@@ -121,3 +121,49 @@ def test_api_keeps_last_valid_blank_size_on_signed_or_zero_input(client):
         response = client.post(f"{base}/steps/1/value", json={"field": "blank_d", "value": value})
         assert response.status_code == 422, response.text
         assert read_fields(client, base, 1)["blank_d"]["value"] == 45.5
+
+
+def test_scanned_material_mass_and_envelope_remain_separate_from_blank(client, monkeypatch):
+    from io import BytesIO
+    from pypdf import PdfWriter
+    from hashlib import sha256
+    pdf = BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(width=400, height=300)
+    writer.write(pdf)
+    raw = pdf.getvalue()
+    response = client.post("/api/ws/projects/upload", data={"name":"Scanned shaft"},
+                           files={"files":("val.pdf", raw, "application/pdf")})
+    project = response.json()
+    base = f"/api/ws/projects/{project['project']['id']}/parts/{project['parts'][0]['id']}"
+    def row(kind, label, value, unit, evidence):
+        return dict(kind=kind, label=label, value=value, unit=unit,
+                    evidence=evidence, page=1, confidence="clear")
+
+    rows = [
+        row("material", "Материал", "Сталь 45 ГОСТ 1050-88", "", "Сталь 45 ГОСТ 1050-88"),
+        row("mass", "Масса в основной надписи ЕСКД", "2.03", "kg", "Масса 2.03"),
+        row("part_outer_diameter", "Наружный диаметр", "55", "mm", "Ø55"),
+        row("part_overall_length", "Полная длина", "235", "mm", "235"),
+        row("dimension", "Диаметр", "18", "mm", "Ø40h8"),
+    ]
+    digest = sha256(raw).hexdigest()
+    def fake(path):
+        return drawing_vision._result({"fields":rows, "warnings":[]}, 1, 1, digest), "fixture"
+    monkeypatch.setattr(drawing_vision, "extract", fake)
+    monkeypatch.setattr(openai_agent, "settings", lambda: {"key": "fixture"})
+    result = client.post(base + "/drawing-vision", json={"allow_external":True})
+    assert result.status_code == 200, result.text
+    visual = result.json()["drawing_vision"]
+    assert visual["fields"][4]["confidence"] == "uncertain"
+    assert any("расходится" in msg for msg in visual["warnings"])
+    fields = read_fields(client, base, 1)
+    assert fields["material"]["value"] == "Сталь 45 ГОСТ 1050-88"
+    assert fields["mass"]["value"] == 2.03
+    assert {fields[f]["status"] for f in ("material","mass","part_d","part_l")} == {"agent"}
+    assert fields["material"]["source"]["page"] == 1
+    assert fields["part_d"]["value"] == 55 and fields["part_l"]["value"] == 235
+    assert fields["blank_d"]["value"] is None and fields["blank_l"]["value"] is None
+    put_value(client, base, 1, "material", "Проверено вручную: Сталь 45")
+    assert client.post(base + "/drawing-vision", json={"allow_external":True}).status_code == 200
+    assert read_fields(client, base, 1)["material"]["value"] == "Проверено вручную: Сталь 45"

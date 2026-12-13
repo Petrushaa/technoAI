@@ -45,7 +45,13 @@ SYSTEM = (
     "full cross-section extents relative to that length. Do not mix views of different executions. "
     "These four kinds must quote only the exact dimension callout (e.g. Ø55 or 300), not its inferred "
     "description; put the readable nominal number in value and mm in unit only when millimetres are established. "
-    "If extension lines, role, units or part execution are not clear, omit the corresponding envelope field."
+    "Do not replace any exterior-envelope kind with a generic dimension when the geometry is unambiguous. "
+    "If extension lines, role, units or part execution are not clear, omit the corresponding envelope field. "
+    "If the Russian ESKD title block is identifiable and the cell under Масса is legible, use kind mass "
+    "and label exactly 'Масса в основной надписи ЕСКД'. Quote the printed header and its cell as 'Масса 2.03', "
+    "preserving the actual number (this is only an example). If the cell has no unit, use kg only in that "
+    "verified ESKD context. Otherwise do not invent units. When the drawing uses millimetres, generic and "
+    "overall dimensions must both carry mm; double-check that the nominal number matches its quote."
 )
 FIELD_TYPES = {
     "kind": {"type": "string", "enum": list(KINDS)},
@@ -129,6 +135,11 @@ def _result(data, analyzed, total, digest):
             row["unit"] = ""  # keep the literal callout intact
         if unreadable_pdf_text(row["evidence"]):
             row.update(evidence="Текстовая цитата не читается. Проверьте изображение листа.", confidence="uncertain")
+        if blank_vision.diameter_conflict(row):
+            row["confidence"] = "uncertain"
+            note = f'Лист {page}: число «{row["value"]}» расходится с выноской «{row["evidence"]}». Не переносится в поля.'
+            if note not in warnings:
+                warnings.append(note[:360])
         key = (page, row["kind"], row["label"], row["value"], row["unit"])
         if not row["value"] or not row["evidence"] or key in seen:
             continue

@@ -9,7 +9,7 @@ from test_project_files import client
 def test_literal_values_and_conflicts():
     facts, conflicts, complex_shape = part_geometry.scan([
         "Масса детали: 592 г\nМасса заготовки: 2 кг\nЗаготовка: Ø50×120 мм\n"
-        "Наружный диаметр: 40 мм\nОбщая длина: 60 мм\n4 отв. Ø8\n"
+        "Максимальный наружный диаметр детали: Ø40 мм\nОбщая длина: 60 мм\n4 отв. Ø8\n"
         "Суммарный запас по длине: 0 мм\nФорма детали: сплошной цилиндр"])
     assert not conflicts and not complex_shape
     assert {k: v["value"] for k, v in facts.items()} == {
@@ -69,3 +69,15 @@ def test_demo_pdf_prefills_without_ocr_and_keeps_confirmed_values_stale(client):
     assert change("blank_d", None)["blank_d"]["value"] == 43
     assert change("mass", .61)["mass"]["value"] == .61
     assert change("part_l", 62)["mass"]["value"] == .61
+
+
+def test_ocr_mass_never_guesses_from_number_without_title_block_evidence():
+    row = {"kind": "mass", "page": 1, "confidence": "clear", "unit": "kg",
+           "value": "2.03", "evidence": "Масса 2,03", "label": "Масса в основной надписи ЕСКД"}
+    def run(**patch):
+        return part_geometry.ocr_mass({"pages_analyzed": 1, "fields": [{**row, **patch}]})[0]
+    assert run()["value"] == 2.03
+    assert run(evidence="2,03") is None
+    assert run(label="Масса") is None
+    assert run(unit="g") is None
+    assert run(evidence="Масса 2,30") is None

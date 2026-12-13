@@ -8,7 +8,7 @@ MM = r"\s*(?:мм|mm)"
 MASS_LABEL = r"масса(?:\s+(?:готовой\s+)?детали)?"
 ROWS = {
     "mass": re.compile(MASS_LABEL + r"\s*[:=]\s*" + N + r"\s*(кг|kg|г|g)", re.I),
-    "part_d": re.compile(r"(?:наружный|наибольший|максимальный)\s+диаметр(?:\s+(?:готовой\s+)?детали)?\s*[:=]\s*[ø⌀∅]?\s*" + N + MM, re.I),
+    "part_d": re.compile(r"(?:(?:наибольший|максимальный)\s+(?:наружный\s+)?|наружный\s+)диаметр(?:\s+(?:готовой\s+)?детали)?\s*[:=]\s*[ø⌀∅]?\s*" + N + MM, re.I),
     "part_l": re.compile(r"(?:общая|полная|габаритная)\s+длина(?:\s+(?:готовой\s+)?детали)?\s*[:=]\s*" + N + MM, re.I),
     "shape": re.compile(r"(?:форма(?:\s+(?:готовой\s+)?детали)?|геометрия(?:\s+детали)?)\s*[:=]\s*(сплошной цилиндр|постоянное круглое сечение|сложная геометрия|ступенчатый вал|полый цилиндр|труба)", re.I),
     "density": re.compile(r"плотность(?:\s+материала)?\s*[:=]\s*" + N + r"\s*(кг|kg)\s*/\s*(?:м|m)\s*(?:³|3|[＾^]3)", re.I),
@@ -64,6 +64,25 @@ def scan(pages):
     return distinct, conflicts, complex_shape
 
 
+def ocr_material(vision):
+    """Use one unambiguous reading verbatim; do not infer a grade from a note."""
+    hits = {}
+    for f in vision.get("fields", []):
+        page = f.get("page")
+        if (f.get("kind") != "material" or f.get("confidence") != "clear"
+                or type(page) is not int or not 1 <= page <= vision.get("pages_analyzed", 0)):
+            continue
+        value = " ".join(f.get("value", "").split())
+        for line in f.get("evidence", "").splitlines():
+            literal = re.sub(r"^материал\s*[:=]\s*", "", " ".join(line.split()), flags=re.I)
+            if 1 <= len(value) <= 120 and value.casefold() == literal.casefold():
+                hits.setdefault(value.casefold(), {"value": value, "page": page, "evidence": line[:260]})
+    return next(iter(hits.values())) if len(hits) == 1 else None
+
+
+_TITLE_MASS = re.compile(r"масса\s*[:=]?\s+" + N, re.I)
+
+
 def ocr_mass(vision):
     """Only accept matching literal evidence explicitly identifying the mass of the part."""
     candidates = {}
@@ -75,15 +94,23 @@ def ocr_mass(vision):
             continue
         evidence = f.get("evidence", "")
         for line in evidence.splitlines():
-            m = ROWS["mass"].fullmatch(" ".join(line.split()).strip(" ."))
-            if not m:
-                continue
+            literal = " ".join(line.split()).strip(" .")
+            m = ROWS["mass"].fullmatch(literal)
+            title_mass = (_TITLE_MASS.fullmatch(literal)
+                          if m is None and f.get("label", "").casefold() == "масса в основной надписи ескд"
+                          else None)
             raw = re.fullmatch(N + r"(?:\s*(кг|kg|г|g))?", f.get("value", "").strip(), re.I)
             unit = (f.get("unit") or (raw[2] if raw else "") or "").strip().casefold()
-            if raw and unit == m[2].casefold() and _num(raw[1]) == _num(m[1]):
-                value = _num(m[1]) / (1000 if unit in ("г", "g") else 1)
+            if not raw or (raw[2] and raw[2].casefold() != unit):
+                continue
+            if (m and unit == m[2].casefold() or title_mass and unit in {"кг", "kg"}):
+                reading = (m or title_mass)[1]
+                if _num(raw[1]) != _num(reading):
+                    continue
+                value = _num(reading) / (1000 if unit in ("г", "g") else 1)
                 if 0 < value <= 1e7:
-                    candidates.setdefault(value, {"value": value, "page": page, "evidence": line[:260]})
+                    quote = line[:260] + (" · кг по графе «Масса» ЕСКД" if title_mass else "")
+                    candidates.setdefault(value, {"value": value, "page": page, "evidence": quote})
     return (next(iter(candidates.values())) if len(candidates) == 1 else None), len(candidates) > 1
 
 

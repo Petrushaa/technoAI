@@ -368,7 +368,7 @@ export function Stepper({steps, n, onGo, label = "Этапы детали"}) {
   </ol>;
 }
 
-export default function StepView({pid, part, n, focus, parts, onPart, onGo, captureAdvance, onOpenSource, onEquipment, onCatalogFiles, refreshOverview, setDirty, hasDirty, trackSave, toast}) {
+export default function StepView({pid, part, n, focus, parts, onPart, onGo, captureAdvance, calculationVersion, batchRunning, onOpenSource, onEquipment, onCatalogFiles, refreshOverview, setDirty, hasDirty, trackSave, toast}) {
   const base = `/api/ws/projects/${pid}/parts/${part}`;
   const [view, setView] = useState(null);
   const [busy, setBusy] = useState("");
@@ -391,6 +391,12 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, capt
     } catch (e) { setErr(e.message); }
   };
   useEffect(() => { setAgent(false); setConsent(null); setVisionConsent(false); load(); }, [pid, part, n]);
+  const lastCalculation = useRef(calculationVersion);
+  useEffect(() => {
+    if (lastCalculation.current === calculationVersion) return;
+    lastCalculation.current = calculationVersion;
+    void load();
+  }, [calculationVersion]);
 
   const run = async (label, fn) => {
     setBusy(label);
@@ -456,7 +462,7 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, capt
       toast(sizes.some(v => v.basis === "part_envelope")
         ? "Габариты готовой детали показаны отдельно. Для заготовки укажите суммарный запас или готовые размеры."
         : sizes.length ? "Найдены размеры заготовки. Сверьте их на этапе «Заготовка»."
-        : "Распознавание готово. Подходящие размеры прочитать не удалось.");
+        : "Распознавание готово. Сверьте реквизиты в карточке чертежа и в полях заготовки.");
     } catch (e) { toast(e.message, true); }
     finally { setBusy(""); }
   };
@@ -485,7 +491,7 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, capt
     .filter(f => "n_actual" in f && f.n_actual == null)
     .map(f => ({op: f.op, step: 6, field: f.id, text: "Укажите фактические обороты"}))
     : n === 7 ? view.fields.flatMap(f => (f.blocker_targets || []).map(x => ({...x, op: f.op}))) : [];
-  const noOps = (n === 7 || n === 8) && !view.operations.length;
+  const noOps = n >= 2 && !view.operations.length;
   const hasBlockers = blocked.length > 0 || s.state === "questions" ||
     view.fields.some(f => f.provisional || (f.required && f.value == null));
   let primary = null;
@@ -493,7 +499,9 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, capt
   else if (s.state === "recheck" && n < 7) primary = {label: "Пересчитать этап", do: compute, icon: "refresh"};
   else if (s.state !== "confirmed" && !noOps) primary = {label: hasBlockers ? "Сверить готовые поля" : "Подтвердить этап", do: confirmAndAdvance, icon: "check"};
 
-  const what = noOps && s.state !== "new" ? "Нет операций для сверки. Добавьте операции на этапе 2."
+  const what = noOps && s.state !== "new"
+    ? n === 2 ? "Программа не предложила операции. Сверьте чертёж, добавьте операции вручную и сохраните маршрут."
+      : "Нет операций для сверки. Добавьте операции на этапе 2."
     : s.state === "new" ? STEP_HINT[n]
     : s.state === "questions" ? `Заполните пустые обязательные поля (${s.questions}) или оставьте без данных. Обязательные поля без данных не дают закрыть этап.`
     : s.state === "computed" ? "Проверьте значения в центре. Кнопка подтвердит только поля без блокировок."
@@ -519,7 +527,8 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, capt
     focusReviewField(row);
   };
 
-  return <div ref={reviewRoot} className={"wiz" + (stale ? " stale" : "")}>
+  return <div ref={reviewRoot} inert={(batchRunning || undefined)} aria-busy={batchRunning}
+    className={"wiz" + (stale ? " stale" : "")}>
     {consent && !stale && <AiConsent action={consent === "part" ? partAction : stageAction}
       onCancel={() => setConsent(null)} onRun={() => {
         setConsent(null);
@@ -545,7 +554,9 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, capt
         <section className="card info">
           <h3>Деталь</h3>
           <dl>
-            <dt>Материал</dt><dd>{facts.material || <span className="miss">не прочитан с чертежа</span>}</dd>
+            <dt>Материал</dt><dd>{view.material_preview?.stale ? <span className="miss">Требует сверки</span>
+              : view.material_preview?.value ? <>{view.material_preview.value}{view.material_preview.draft && " · нужна сверка"}</>
+              : facts.material || <span className="miss">не прочитан с чертежа</span>}</dd>
             <dt>Масса</dt><dd>{view.mass_preview?.stale ? <span className="miss">Требует сверки</span> :
               (view.mass_preview ? view.mass_preview.value : facts.mass_kg) != null ? <>
                 {fmt(view.mass_preview ? view.mass_preview.value : facts.mass_kg)} кг{view.mass_preview?.estimate && " · оценка"}
@@ -630,7 +641,7 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, capt
             <button type="button" className="btn wide" onClick={onEquipment}><Icon name="machine"/>Открыть оборудование</button>
           </div>}
           <p>{what}</p>
-          {noOps && s.state !== "new" && <button type="button" className="btn wide" onClick={() => onGo(2)}>К операциям маршрута</button>}
+          {noOps && n > 2 && s.state !== "new" && <button type="button" className="btn wide" onClick={() => onGo(2)}>К операциям маршрута</button>}
           {s.state !== "new" && s.state !== "confirmed" && <ul className="tally">
             {empty > 0 && <li className="q"><b>{empty}</b> пустых обязательных полей</li>}
             {pending > 0 && <li><b>{pending}</b> значений ждут сверки</li>}

@@ -158,6 +158,18 @@ def src(file=None, where=None, excerpt=None, page=None, file_id=None):
     return {"file": file, "section": where, "excerpt": excerpt, "page": page, "file_id": file_id}
 
 
+def review_notes(rows, fields, limit):
+    """Treat foreign/unaddressed IDs as general notes; never make them navigable."""
+    notes = []
+    for row in rows[:limit]:
+        if not isinstance(row, dict) or not isinstance(row.get("text"), str) or not row["text"].strip():
+            continue
+        fid = row.get("field")
+        notes.append({"field": fid if isinstance(fid, str) and fid in fields else "",
+                      "text": row["text"].strip()[:800], "by": "agent"})
+    return notes
+
+
 class Workspace:
     def __init__(self, path, bundle_loader, plant):
         self.path = path
@@ -1147,7 +1159,8 @@ class Workspace:
                              "Значения только из eligible; числа — в единицах поля. "
                              "В basis укажи источник или явное допущение и что сверить. "
                              "Не подставляй коэффициент загрузки в нормы времени. "
-                             "Не выдавай предположения за нормативы, не утверждай маршрут."],
+                             "Не выдавай предположения за нормативы, не утверждай маршрут. "
+                             "В замечаниях копируй точный id из fields; если замечание общее, используй пустую строку."],
                       fingerprint=sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode()).hexdigest())
         return packet
 
@@ -1177,12 +1190,7 @@ class Workspace:
                      ai_draft={"basis": basis, "model": model},
                      source=src(None, "Оценка ИИ, не норматив", basis))
             applied.append(fid)
-        notes = []
-        for item in remarks[:60]:
-            if isinstance(item, dict) and isinstance(item.get("field"), str) and item["field"] in step["fields"] \
-                    and isinstance(item.get("text"), str) and item["text"].strip():
-                notes.append({"field": item["field"], "text": item["text"].strip()[:800], "by": "agent"})
-        step["remarks"] = notes
+        step["remarks"] = review_notes(remarks, step["fields"], 60)
         step["confirmed_at"] = None if applied else step.get("confirmed_at")
         step["updated_at"] = now()
         self.save(pid, part, st)
@@ -1222,7 +1230,8 @@ class Workspace:
                 "fingerprint": sha256(body.encode()).hexdigest(), "task": task,
                 "rules": ["Отвечай только JSON по формату reply_format.",
                           "Не придумывай нормативы (припуски, режимы, Тв, Тпз): если данных нет, так и напиши.",
-                          "Выбирай только из candidates."],
+                          "Выбирай только из candidates." if n in (3, 5) else
+                          "В замечаниях копируй точный id из fields; для общих замечаний field пустой."],
                 "reply_format": reply, "data": operation}
 
     def agent_reply(self, pid, part, n, reply):
@@ -1238,10 +1247,9 @@ class Workspace:
             raise ValueError("В ответе нет списка remarks.")
         st = self.state(pid, part)
         step = st["steps"].setdefault(str(n), {"fields": {}})
-        step["remarks"] = [{"field": str(r.get("field", ""))[:80], "text": str(r.get("text", ""))[:800], "by": "agent"}
-                           for r in remarks if isinstance(r, dict)][:40]
+        step["remarks"] = review_notes(remarks, step["fields"], 40)
         self.save(pid, part, st)
-        return {"applied": [r["field"] for r in step["remarks"]], "rejected": []}
+        return {"applied": list(dict.fromkeys(r["field"] for r in step["remarks"] if r["field"])), "rejected": []}
 
 
 for _name in ("project_row", "set_params", "delete_project", "rename", "state", "save", "touch", "part_info",

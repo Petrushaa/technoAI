@@ -89,8 +89,10 @@ def reply_schema(packet):
                                "reason": {"type": "string"}}}
         return {"type": "object", "additionalProperties": False, "required": ["recommendations"],
                 "properties": {"recommendations": {"type": "array", "items": item}}}
+    ids = sorted({f["id"] for f in packet["data"]["fields"] if isinstance(f.get("id"), str) and f["id"]})
+    target = {"type": "string", **({"enum": ["", *ids]} if len(ids) <= 200 else {})}
     item = {"type": "object", "additionalProperties": False, "required": ["field", "text"],
-            "properties": {"field": {"type": "string"}, "text": {"type": "string"}}}
+            "properties": {"field": target, "text": {"type": "string"}}}
     return {"type": "object", "additionalProperties": False, "required": ["remarks"],
             "properties": {"remarks": {"type": "array", "items": item}}}
 

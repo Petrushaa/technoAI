@@ -71,6 +71,8 @@ def test_schema_limits_keys_to_candidates():
     assert s["additionalProperties"] is False and item["additionalProperties"] is False
     remarks = openai_agent.reply_schema({"data": {"step": 6, "fields": []}})
     assert remarks["required"] == ["remarks"]
+    remarks = openai_agent.reply_schema({"data": {"step": 1, "fields": [{"id": "blank_d"}, {"id": "blank_l"}]}})
+    assert remarks["properties"]["remarks"]["items"]["properties"]["field"]["enum"] == ["", "blank_d", "blank_l"]
 
 
 def test_api_errors_become_readable_text():
@@ -110,6 +112,19 @@ def test_one_click_agent_applies_only_candidates(client, env, monkeypatch):
     monkeypatch.setattr(openai_agent, "client", lambda s: fake6)
     r = client.post(f"{u}/6/agent-ask").json()
     assert r["view"]["remarks"][0]["text"].startswith("Скорость не задана")
+
+    fake1 = FakeOpenAI({"remarks": [
+        {"field": "blank_d", "text": "Укажите диаметр заготовки."},
+        {"field": "other-part:diameter", "text": "Проверьте исходные данные."},
+        {"field": "", "text": "Общий комментарий."},
+    ]})
+    monkeypatch.setattr(openai_agent, "client", lambda s: fake1)
+    first = client.post(f"{u}/1/agent-ask")
+    assert first.status_code == 200
+    view = first.json()["view"]
+    assert [r["field"] for r in view["remarks"]] == ["blank_d", "", ""]
+    assert first.json()["result"]["applied"] == ["blank_d"]
+    assert any(f["id"] == "blank_d" for f in view["fields"])
 
 
 @needs_kit

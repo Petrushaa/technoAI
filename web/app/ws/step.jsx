@@ -1,5 +1,6 @@
 "use client";
 import {useEffect, useRef, useState} from "react";
+import {reviewTarget, focusReviewField} from "./review-links.mjs";
 import Icon, {Status} from "./icons";
 import {get, post, put, STEP_VERB, STEP_HINT, STATUS_WORD, fmt} from "../api.mjs";
 
@@ -62,9 +63,9 @@ function Choice({f, onSave, onAccept, onOpen}) {
       <div className="who">{p.by === "agent" ? "ChatGPT предлагает другой вариант" : "Программа предлагает другой вариант"}</div>
       <div className="pick">{pOpt.label}</div>
       {p.why && <div className="why">{p.why}</div>}
-      <button className="btn small" type="button" onClick={() => onAccept(f.id)}>Взять этот вариант</button>
+      <button className="btn small" type="button" data-review-control onClick={() => onAccept(f.id)}>Взять этот вариант</button>
     </div>}
-    {opts.length > 1 && !open && <button className="linkbtn" type="button" onClick={() => setOpen(true)}>
+    {opts.length > 1 && !open && <button className="linkbtn" type="button" data-review-control onClick={() => setOpen(true)}>
       Выбрать другой из {opts.length}</button>}
     {(open || !cur) && opts.length > 0 && <select className="inp text" aria-label={"Выбор: " + f.label}
       value={f.value || ""} onChange={e => { onSave(f.id, e.target.value); setOpen(false); }}>
@@ -83,7 +84,7 @@ function FieldRow({f, act, onOpen, setDirty, flash}) {
   const empty = f.value == null || f.value === "";
   const label = f.kind === "machine" ? "Станок" : f.kind === "tool" ? "Инструмент" : /:line$/.test(f.id) ? "Операция в маршруте"
     : f.op ? f.label.replace(/^\d{3}\s/, "") : f.label;
-  return <div className={"frow" + (flash ? " flash" : "")} id={"f-" + f.id} ref={ref}>
+  return <div className={"frow" + (flash ? " flash" : "")} id={"f-" + f.id} ref={ref} tabIndex={-1}>
     <div className="flabel">{label}{f.formula && <span className="formula">{f.formula}</span>}</div>
     <div className="fval">
       {f.kind === "machine" || f.kind === "tool"
@@ -200,8 +201,7 @@ function OpsEditor({ops, onSave, setDirty}) {
   </section>;
 }
 
-function AgentResult({res, fields, onClose}) {
-  const label = id => fields.find(f => f.id === id)?.label || id;
+function AgentResult({res, fields, onClose, onField, stage}) {
   const differ = fields.filter(f => f.proposal?.by === "agent" && f.proposal.key && f.proposal.key !== f.value
     && f.status !== "confirmed").length;
   return <section className="agent" aria-live="polite" aria-label="Ответ ChatGPT">
@@ -212,25 +212,39 @@ function AgentResult({res, fields, onClose}) {
         ? res.applied.length
           ? `Оценок добавлено: ${res.applied.length}. Сверьте каждое значение и его обоснование.`
           : "Числа не добавлены. Проверьте замечания: для некоторых полей может не хватать исходных данных."
+        : res.review ? "Проверка завершена. Если замечание связано с полем, нажмите на него, чтобы перейти к этому полю."
         : res.applied.length
         ? differ
           ? `Предложений: ${res.applied.length}, из них с выбором программы расходятся ${differ}. Они отмечены у операций ниже: нажмите «Взять этот вариант» или оставьте свой.`
           : `Предложений: ${res.applied.length}. ChatGPT согласен с выбором программы, его доводы показаны у операций ниже.`
         : "ChatGPT не предложил изменений."}</p>
+      {!res.review && res.applied.length > 0 && <ul className="remarks result-targets">{[...new Set(res.applied)].map(id => {
+        const f = reviewTarget(id, fields, stage);
+        return f && <li key={id}><button type="button" className="remark-link" onClick={() => onField(f.id)}>
+          {f.label}<span className="remark-go">Перейти к полю ↗</span>
+        </button></li>;
+      })}</ul>}
       {res.rejected.length > 0 && <div className="reason neg">Отклонено программой: {res.rejected.length}.
         {" "}{[...new Set(res.rejected.map(x => x.why))].join(" ")}</div>}
     </>}
-    <p className="was">{res.draft ? "Оценка ИИ не заменяет заводскую норму." :
-      "Станки и инструмент выбираются только из кандидатов программы."}</p>
+    {!res.error && !res.review && <p className="was">{res.draft ? "Оценка ИИ не заменяет заводскую норму." :
+      "Станки и инструмент выбираются только из кандидатов программы."}</p>}
   </section>;
 }
 
-function Remarks({list, fields}) {
+function Remarks({list, fields, stage, onField}) {
   if (!list?.length) return null;
-  const label = id => fields.find(f => f.id === id)?.label;
   return <section className="group">
     <header><h3>Замечания ChatGPT</h3><span className="count">{list.length}</span></header>
-    <ul className="remarks">{list.map((r, i) => <li key={i}>{label(r.field) && <b>{label(r.field)}: </b>}{r.text}</li>)}</ul>
+    <ul className="remarks">{list.map((r, i) => {
+      const field = reviewTarget(r.field, fields, stage);
+      return <li key={i}>{field
+        ? <button className="remark-link" type="button" onClick={() => onField(field.id)}>
+            <b>{field.label}: </b>{r.text}
+            <span className="remark-go">Перейти к полю ↗</span>
+          </button>
+        : r.text}</li>;
+    })}</ul>
   </section>;
 }
 
@@ -258,6 +272,7 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
   const [view, setView] = useState(null);
   const [busy, setBusy] = useState("");
   const [agent, setAgent] = useState(false);
+  const reviewRoot = useRef(null);
   const [err, setErr] = useState("");
   const draftStage = [4, 6, 7, 8].includes(n);
   const load = async () => {
@@ -298,7 +313,7 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
         ? await post(`${base}/steps/${n}/ai-draft`, {allow_external: true})
         : await post(`${base}/steps/${n}/agent-ask`);
       setView(r.view); refreshOverview();
-      setAgent({model: r.model, draft: draftStage, ...r.result});
+      setAgent({model: r.model, draft: draftStage, review: !draftStage && n !== 3 && n !== 5, ...r.result});
     } catch (e) { setAgent({error: e.message}); }
     finally { setBusy(""); }
   };
@@ -357,7 +372,13 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
   const empty = view.fields.filter(f => (f.value == null || f.value === "") && f.required && f.status !== "skipped").length;
   const pending = view.fields.filter(f => ["auto", "edited", "agent"].includes(f.status) && f.value != null && f.value !== "").length;
 
-  return <div className={"wiz" + (stale ? " stale" : "")}>
+  const goToField = id => {
+    if (stale || !reviewTarget(id, view.fields, n)) return;
+    const row = reviewRoot.current?.querySelector("#" + CSS.escape("f-" + id));
+    focusReviewField(row);
+  };
+
+  return <div ref={reviewRoot} className={"wiz" + (stale ? " stale" : "")}>
     <section className="card wiz-head">
       <div className="wh-row">
         <div className="wh-title">
@@ -461,8 +482,8 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
           <button className="btn wide" type="button" disabled={!!busy} onClick={askAgent}>
             {busy === "agent" ? <span className="spin" aria-hidden="true"/> : <Icon name="agent"/>}{busy === "agent" ? "ChatGPT думает…" : draftStage ? "Подготовить черновик ИИ" : "Спросить ChatGPT"}</button>
         </section>}
-        {agent && <AgentResult res={agent} fields={view.fields} onClose={() => setAgent(null)}/>}
-        {s.state !== "new" && <Remarks list={view.remarks} fields={view.fields}/>}
+        {agent && <AgentResult res={agent} fields={view.fields} stage={n} onField={goToField} onClose={() => setAgent(null)}/>}
+        {s.state !== "new" && <Remarks list={view.remarks} fields={view.fields} stage={n} onField={goToField}/>}
       </aside>
     </div>
   </div>;

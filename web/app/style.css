@@ -519,3 +519,30 @@ kbd{display:inline-flex;align-items:center;height:20px;padding:0 6px;border-radi
 .search input:focus-visible{box-shadow:none}
 a.btn{text-decoration:none}
 .was{font-family:var(--font)}
+
+/* Обзор по этапам */
+.dash{grid-template-columns:minmax(0,1fr)}
+.dash-top{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}
+.dash-top .banner{padding:18px 24px}
+.pq{display:flex;align-items:center;gap:12px;padding:14px 20px;box-shadow:inset 3px 0 0 var(--warn)}
+.pq>svg.i{color:var(--warn);flex:none}
+.pq>div{display:grid;gap:2px;flex:1;font-size:13px;color:var(--sec)}
+.pq>div b{color:var(--tx);font-size:14px}
+.stages{padding:16px 20px 12px}
+.stages-head{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+.stages-head .muted{font-size:13px}
+.stage-body{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:16px;align-items:start}
+.stage-parts{padding:20px;display:grid;gap:12px}
+.sp-head{display:flex;align-items:center;gap:14px}
+.sp-head small{color:var(--muted);font-size:12px}
+.sp-head h2{font-size:20px;line-height:28px;font-weight:600}
+.sico.big{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;background:var(--acc);color:var(--acc-tx);flex:none}
+.sp-row .chip{font-size:12px;padding:3px 10px;border-radius:999px;background:var(--sunk);color:var(--sec);white-space:nowrap}
+.sp-row .chip.confirmed{background:var(--pos-soft,var(--sunk));color:var(--pos)}
+.sp-row .chip.questions{background:var(--warn-soft);color:var(--warn)}
+.sp-row .chip.recheck{background:var(--neg-soft);color:var(--neg)}
+.sp-row .chip.computed{color:var(--info)}
+.sp-row .go{display:flex;align-items:center;gap:4px;color:var(--acc-ink);font-weight:500;font-size:13px;white-space:nowrap}
+.sp-row.confirmed .tile{background:var(--pos);color:#fff}
+.sp-nav{display:flex;justify-content:space-between;gap:8px;padding-top:4px}
+@media (max-width:1100px){.dash-top,.stage-body{grid-template-columns:minmax(0,1fr)}}

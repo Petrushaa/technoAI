@@ -231,15 +231,15 @@ const STEP_ICON = n => "s" + n;
 const SHORT = ["Заготовка", "Маршрут", "Оборудование", "Припуски", "Инструмент", "Режимы", "Окончательный маршрут", "Норма времени"];
 
 /** Восемь этапов ТЗ по детали: где вы сейчас, что сверено, где вопросы. */
-function Stepper({steps, n, onGo}) {
+export function Stepper({steps, n, onGo, label = "Этапы детали"}) {
   const done = steps.filter(x => x.state === "confirmed").length;
-  return <ol className="stepper" aria-label={`Этапы детали: сверено ${done} из 8`}>
+  return <ol className="stepper" aria-label={`${label}: сверено ${done} из 8`}>
     {steps.map(x => <li key={x.n} className={x.state + (x.n === n ? " cur" : "")}>
       <button type="button" onClick={() => onGo(x.n)} aria-current={x.n === n ? "step" : undefined}
         title={`${x.n}. ${x.title}: ${x.label}`}>
         <span className="sico"><Icon name={x.state === "confirmed" && x.n !== n ? "check" : STEP_ICON(x.n)}/></span>
         <span className="slbl"><span className="sn">Этап {x.n}</span>{SHORT[x.n - 1]}</span>
-        <span className="sstate">{x.state === "questions" ? `вопросов: ${x.questions}` : x.state === "recheck" ? "сверить заново"
+        <span className="sstate">{x.sub ? x.sub : x.state === "questions" ? `вопросов: ${x.questions}` : x.state === "recheck" ? "сверить заново"
           : x.state === "confirmed" ? "сверен" : x.state === "computed" ? "ждёт сверки" : "не посчитан"}</span>
       </button>
     </li>)}

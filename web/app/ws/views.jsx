@@ -2,7 +2,8 @@
 import {useEffect, useRef, useState} from "react";
 import Icon, {Status} from "./icons";
 import {Confirm} from "./plant";
-import {API, get, post, patch, del, upload, fmt, kb, ACCEPT} from "../api.mjs";
+import {API, get, post, patch, del, upload, fmt, kb, ACCEPT, STEP_HINT} from "../api.mjs";
+import {Stepper} from "./step";
 
 const ROLE = {"Чертёж": "pdf", "Техническое задание": "task", "Каталог оборудования": "machine", "Склад инструмента": "box", "Методика": "book"};
 
@@ -146,11 +147,30 @@ export function FilesView({ov, onChanged, onOpen, toast}) {
   </div>;
 }
 
+const STATE_WORD = {new: "не посчитан", computed: "ждёт сверки", questions: "есть вопросы", recheck: "сверить заново", confirmed: "сверен"};
+
+/** Сводное состояние этапа n по всем деталям проекта. */
+function stageOf(ov, n) {
+  const list = ov.parts.map(p => p.steps.find(x => x.n === n)).filter(Boolean);
+  const q = ov.problems.filter(x => x.step === n).length;
+  const ok = list.filter(x => x.state === "confirmed").length;
+  const has = st => list.some(x => x.state === st);
+  const state = !list.length ? "new" : ok === list.length ? "confirmed" : has("recheck") ? "recheck"
+    : q || has("questions") ? "questions" : has("computed") || ok ? "computed" : "new";
+  return {n, title: STEPS8[n - 1], state, questions: q, ok, total: list.length,
+    label: STATE_WORD[state], sub: !list.length ? "нет деталей" : ok === list.length ? "сверен" : `сверено ${ok} из ${list.length}`};
+}
+
 export function Overview({ov, onOpenPart, onOpenStep, onRunAll, running, onProblems, onGo}) {
   const s = ov.stats;
   const started = ov.parts.some(p => p.started);
+  const stages = [1, 2, 3, 4, 5, 6, 7, 8].map(n => stageOf(ov, n));
+  const [sel, setSel] = useState(() => (stages.find(x => x.state !== "confirmed") || stages[7]).n);
+  const st = stages[sel - 1];
+  const qs = ov.problems.filter(x => x.step === sel);
+  const projQ = ov.problems.filter(x => !x.part);
   return <div className="dash">
-    <div className="dash-l">
+    <div className="dash-top">
       <section className="card proj">
         <span className="tile big"><Icon name="box"/></span>
         <div>
@@ -162,39 +182,61 @@ export function Overview({ov, onOpenPart, onOpenStep, onRunAll, running, onProbl
           </dl>
         </div>
       </section>
-
       <section className="card banner">
         <div className="bn-text">
           <b className="bn-num">{s.steps_confirmed}<small> из {s.steps_total}</small></b>
           <span>этапов сверено по {ov.parts.length} {plural(ov.parts.length, "детали", "деталям", "деталям")}</span>
-          <span className="bn-sub">Операций с подтверждёнными Тшт и Тпз: {s.confirmed_ops} из {s.ops}</span>
         </div>
         <button className="btn light big" type="button" disabled={running || !ov.parts.length} onClick={onRunAll}>
-          {running ? <span className="spin" aria-hidden="true"/> : <Icon name={started ? "refresh" : "play"}/>}{started ? "Пересчитать все детали" : "Посчитать все детали"}</button>
-      </section>
-
-      <section className="card parts">
-        <h3>Детали <span className="count">{ov.parts.length}</span></h3>
-        {ov.parts.length === 0 && <p className="muted">Чертежей нет. <button className="link" type="button" onClick={() => onGo("files")}>Добавьте PDF в файлы проекта</button>.</p>}
-        {ov.parts.map(p => {
-          const next = p.steps.find(x => x.state !== "confirmed");
-          return <button className="row-btn" type="button" key={p.id} onClick={() => onOpenPart(p)}>
-            <span className="tile"><Icon name={p.type === "casting" ? "box" : "s1"}/></span>
-            <span className="rt"><b>{p.title}</b><small>{p.type_label} · {next ? `следующий: этап ${next.n}, ${next.title.toLowerCase()}` : "все этапы сверены"}</small></span>
-            <span className="track" aria-label={`Сверено ${p.done} из 8`}>{p.steps.map(x => <i key={x.n} className={x.state} title={`${x.n}. ${x.title}: ${x.label}`}/>)}</span>
-            <span className="count">{p.done} из 8</span>
-            <Icon name="chev"/>
-          </button>;
-        })}
+          {running ? <span className="spin" aria-hidden="true"/> : <Icon name={started ? "refresh" : "play"}/>}{started ? "Пересчитать все" : "Посчитать все детали"}</button>
       </section>
     </div>
 
-    <section className="card qcard">
-      <h3>Вопросы по проекту <span className="count">{ov.problems.length}</span>
-        {ov.problems.length > 0 && <button className="link" type="button" onClick={onProblems}>Все вопросы</button>}</h3>
-      {ov.problems.length === 0 && <p className="ok-msg">{started ? "Вопросов нет." : "Вопросы появятся после расчёта."}</p>}
-      {ov.problems.slice(0, 8).map((x, i) => <Problem key={i} x={x} onOpenStep={onOpenStep} onTask={() => onGo("task")}/>)}
+    {projQ.length > 0 && <section className="card pq">
+      <Icon name="warn"/><div><b>Нужно для расчёта</b>{projQ.map((x, i) => <span key={i}>{x.label}: {x.text}</span>)}</div>
+      <button className="btn" type="button" onClick={() => onGo("task")}>Открыть ТЗ</button>
+    </section>}
+
+    <section className="card stages">
+      <div className="stages-head">
+        <h3>Этапы расчёта</h3>
+        <span className="muted">Выберите этап — ниже его состояние по каждой детали и вопросы этого этапа</span>
+      </div>
+      <Stepper steps={stages} n={sel} onGo={setSel} label="Этапы проекта"/>
     </section>
+
+    <div className="stage-body">
+      <section className="card stage-parts">
+        <div className="sp-head">
+          <span className="sico big"><Icon name={"s" + sel}/></span>
+          <div><small>Этап {sel} из 8</small><h2>{st.title}</h2></div>
+        </div>
+        <p className="muted">{STEP_HINT[sel]}</p>
+        {ov.parts.length === 0 && <p className="muted">Чертежей нет. <button className="link" type="button" onClick={() => onGo("files")}>Добавьте PDF в файлы проекта</button>.</p>}
+        <div className="rows">{ov.parts.map(p => {
+          const x = p.steps.find(y => y.n === sel) || {state: "new"};
+          const q = qs.filter(y => y.part === p.id).length;
+          return <button className={"row-btn sp-row " + x.state} type="button" key={p.id} onClick={() => onOpenStep(p.id, sel)}>
+            <span className="tile"><Icon name={x.state === "confirmed" ? "check" : p.type === "casting" ? "box" : "s1"}/></span>
+            <span className="rt"><b>{p.title}</b><small>{p.type_label} · сверено этапов {p.done} из 8</small></span>
+            <span className={"chip " + x.state}>{x.state === "questions" || q ? `вопросов: ${q || x.questions}` : STATE_WORD[x.state]}</span>
+            <span className="go">{x.state === "new" ? "Посчитать" : x.state === "confirmed" ? "Открыть" : "Сверить"}<Icon name="chev"/></span>
+          </button>;
+        })}</div>
+        <div className="sp-nav">
+          <button className="btn" type="button" disabled={sel === 1} onClick={() => setSel(sel - 1)}><Icon name="back"/>Этап {Math.max(1, sel - 1)}</button>
+          <button className="btn" type="button" disabled={sel === 8} onClick={() => setSel(sel + 1)}>Этап {Math.min(8, sel + 1)}<Icon name="arrow"/></button>
+        </div>
+      </section>
+
+      <section className="card qcard">
+        <h3>Вопросы этапа {sel} <span className="count">{qs.length}</span>
+          {ov.problems.length > 0 && <button className="link" type="button" onClick={onProblems}>Все вопросы по этапам</button>}</h3>
+        {qs.length === 0 && <p className="ok-msg">{!started ? "Вопросы появятся после расчёта." : st.state === "confirmed" ? "Этап сверен по всем деталям." : "На этом этапе вопросов нет. Откройте деталь и подтвердите значения."}</p>}
+        {qs.slice(0, 12).map((x, i) => <Problem key={i} x={x} onOpenStep={onOpenStep} onTask={() => onGo("task")}/>)}
+        {qs.length > 12 && <button className="link" type="button" onClick={onProblems}>Ещё {qs.length - 12}</button>}
+      </section>
+    </div>
   </div>;
 }
 
@@ -211,11 +253,12 @@ function Problem({x, onOpenStep, onTask}) {
 export function ProblemsView({ov, onOpenStep, onTask}) {
   const groups = [];
   for (const x of ov.problems) {
-    const key = x.part_title;
+    const key = x.step ? `Этап ${x.step}. ${STEPS8[x.step - 1]}` : "Проект";
     let g = groups.find(y => y.key === key);
     if (!g) groups.push(g = {key, list: []});
     g.list.push(x);
   }
+  groups.sort((a, b) => (a.key === "Проект" ? -1 : b.key === "Проект" ? 1 : a.key.localeCompare(b.key, "ru", {numeric: true})));
   return <div className="page">
     {ov.problems.length === 0 && <section className="card"><p className="ok-msg">Вопросов нет: все обязательные поля заполнены и сверены.</p></section>}
     {groups.map(g => <section className="card qcard" key={g.key}>

@@ -61,8 +61,8 @@ try{
   await eventually(()=>visible("Посчитать все детали"));
   for(const part of ["Вал 1","Вал 2","Корпус 1","Корпус 2"]) if(!(await visible(part)))throw new Error("Part missing: "+part);
   await clickRole("Посчитать все детали");
-  await eventually(()=>visible("Пересчитать все детали"),60000);
-  await eventually(()=>runJS("document.querySelectorAll('.qcard .prob').length>0"));
+  await eventually(()=>visible("Пересчитать все"),60000);
+  await eventually(()=>runJS("document.querySelectorAll('.stages .stepper li').length===8&&document.querySelectorAll('.stage-parts .sp-row').length===4"));
   await clickText(".partnav .lbl","Вал 1");
   await eventually(()=>runJS("document.querySelectorAll('.stepper li').length===8"));
   await runJS("[...document.querySelectorAll('.stepper button')].find(b=>b.textContent.includes('Оборудование')).click()");

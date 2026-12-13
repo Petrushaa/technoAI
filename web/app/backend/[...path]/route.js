@@ -38,7 +38,9 @@ async function proxy(request,{params}){
     headers.set("x-project-delete-key",request.headers.get("x-project-delete-key"));
   // Загрузка нескольких файлов проекта — общий лимит больше, чем у одного PDF.
   const many=path[0]==="ws"&&path[1]==="projects"&&(path[2]==="upload"||(path.length===4&&path[3]==="files"));
-  const limit=many?multi:single;
+  const question=path[0]==="ws"&&path[1]==="projects"&&path[3]==="parts"&&
+    path[5]==="steps"&&path.length===8&&path[7]==="ask-question";
+  const limit=question?16384:many?multi:single;
   const options={method:request.method,headers,cache:"no-store",redirect:"error",signal:AbortSignal.timeout(180000)};
   try{
     if(request.method!=="GET"&&request.method!=="HEAD"){

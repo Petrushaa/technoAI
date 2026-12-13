@@ -555,3 +555,10 @@ a.btn{text-decoration:none}
 .sp-row.confirmed .tile{background:var(--pos);color:#fff}
 .sp-nav{display:flex;justify-content:space-between;gap:8px;padding-top:4px}
 @media (max-width:1100px){.dash-top,.stage-body{grid-template-columns:minmax(0,1fr)}}
+
+.stage-question-form{display:grid;gap:8px;min-width:0}
+.stage-question-form textarea{width:100%;height:auto;min-height:84px;resize:vertical;line-height:1.45;padding:8px;box-sizing:border-box}
+.question-check{display:flex;align-items:flex-start;gap:8px;font-size:13px;line-height:1.4;color:var(--sec)}
+.question-check input{flex:none;margin-top:3px;accent-color:var(--acc)}
+.stage-question-result{margin-top:8px;border-top:1px solid var(--hl2);padding-top:8px;overflow-wrap:anywhere;white-space:pre-wrap}
+.stage-question-result p{margin-top:6px;white-space:pre-wrap}

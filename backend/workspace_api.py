@@ -5,7 +5,7 @@ from hashlib import sha256
 
 from fastapi import APIRouter, File, Form, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from .workspace import Workspace, STEPS, UPLOAD_LIMIT
 
@@ -36,6 +36,12 @@ def step_no(n):
 
 class ModelConsent(BaseModel):
     allow_external: bool = False
+
+
+class StageQuestion(BaseModel):
+    question: str = Field(min_length=1, max_length=1200)
+    allow_external: StrictBool = False
+    include_fields: StrictBool = False
 
 
 class NewProject(BaseModel):
@@ -293,6 +299,41 @@ def agent_ask(pid: str, part: str, n: int):
         raise HTTPException(502, str(exc))
     result = guard(lambda: ws().agent_reply(pid, part, n, reply))
     return {"result": result, "model": model, "view": ws().step_view(pid, part, n)}
+
+
+@router.post("/api/ws/projects/{pid}/parts/{part}/steps/{n}/ask-question")
+def ask_question(pid: str, part: str, n: int, body: StageQuestion):
+    from . import openai_agent, question_budget
+    question = body.question.strip()
+    if not body.allow_external or not question:
+        raise HTTPException(422, "Введите вопрос и подтвердите отправку в настроенный ИИ-сервис.")
+    n = step_no(n)
+    view = guard(lambda: ws().step_view(pid, part, n))
+    context = {"stage": n, "title": view["step"]["title"]}
+    if body.include_fields:
+        def entry(f):
+            value = f["value"]
+            if f["kind"] in ("machine", "tool"):
+                value = next((o["label"] for o in (f.get("options") or []) if o["key"] == value), None)
+            if isinstance(value, str):
+                value = value[:140]
+            if not isinstance(value, (str, int, float)):
+                value = None
+            return {"label": f["label"][:100], "unit": f["unit"], "value": value, "status": f["status"]}
+
+        fields = view["fields"]
+        context["fields"] = [entry(f) for f in fields[:24]]
+        context["fields_truncated"] = len(fields) > 24
+    try:
+        with question_budget.budget.slot():
+            answer, model = openai_agent.explain(question, context)
+    except question_budget.QuestionBudgetExceeded as exc:
+        raise HTTPException(429, "Лимит вопросов для демо исчерпан. Попробуйте позже.") from exc
+    except openai_agent.AgentUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except openai_agent.AgentError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    return {"answer": answer, "model": model}
 
 
 @router.post("/api/ws/projects/{pid}/parts/{part}/steps/{n}/ai-draft")

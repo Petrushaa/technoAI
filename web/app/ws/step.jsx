@@ -1,6 +1,7 @@
 "use client";
 import {useEffect, useRef, useState} from "react";
 import {reviewTarget, focusReviewField} from "./review-links.mjs";
+import StepQuestion from "./step-question";
 import Icon, {Status} from "./icons";
 import {get, post, put, STEP_VERB, STEP_HINT, STATUS_WORD, fmt} from "../api.mjs";
 
@@ -498,6 +499,7 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
           <button className="btn wide" type="button" disabled={!!busy} onClick={askAgent}>
             {busy === "agent" ? <span className="spin" aria-hidden="true"/> : <Icon name="agent"/>}{busy === "agent" ? "ChatGPT думает…" : draftStage ? "Подготовить черновик ИИ" : "Спросить ChatGPT"}</button>
         </section>}
+        {!stale && <StepQuestion key={base + ":" + n} base={base} n={n} disabled={!!busy}/>}
         {agent && <AgentResult res={agent} fields={view.fields} stage={n} onField={goToField} onClose={() => setAgent(null)}/>}
         {s.state !== "new" && <Remarks list={view.remarks} fields={view.fields} stage={n} onField={goToField}/>}
       </aside>

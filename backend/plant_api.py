@@ -1,6 +1,9 @@
 from contextvars import ContextVar
+from io import BytesIO
+from xml.etree.ElementTree import ParseError
+from zipfile import BadZipFile
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 
 from .plant_store import (PlantStore, filter_machines, filter_stock, KIND_LABEL, TOOL_KIND_LABEL)
@@ -124,9 +127,43 @@ def machine_add(body: MachineIn):
 
 @router.post("/api/plant/stock")
 def stock_add(body: StockIn):
-    if not body.name:
+    if not body.name or not body.name.strip():
         raise HTTPException(422, "Укажите наименование")
-    return store().add("stock", body.model_dump())
+    return store().add("stock", {**body.model_dump(), "name": body.name.strip()})
+
+
+@router.post("/api/plant/stock/import")
+def stock_import(files: list[UploadFile] = File(...), replace: bool = Form(False)):
+    """Заменяет только склад открытого проекта, не общий комплект."""
+    from .sources import xlsx_stock
+    from .workspace import UPLOAD_LIMIT, safe_name
+    from . import workspace_api
+    pid = PROJECT.get()
+    if not pid:
+        raise HTTPException(422, "Откройте проект, прежде чем импортировать склад")
+    if len(files) != 1:
+        raise HTTPException(422, "Выберите один файл XLSX")
+    f = files[0]
+    name = safe_name(f.filename)
+    if not name.lower().endswith(".xlsx"):
+        raise HTTPException(422, "Поддерживается только XLSX")
+    content = f.file.read(UPLOAD_LIMIT + 1)
+    if len(content) > UPLOAD_LIMIT:
+        raise HTTPException(413, "Файл больше 24 МБ")
+    try:
+        date, entries = xlsx_stock(BytesIO(content))
+    except (BadZipFile, ParseError, KeyError, IndexError, TypeError, ValueError):
+        raise HTTPException(422, "Не удалось прочитать складской XLSX")
+    if not entries:
+        raise HTTPException(422, "Нет строк с наименованием и числовым остатком")
+    if any(not 0 <= x["quantity"] <= 10_000_000 for x in entries):
+        raise HTTPException(422, "В таблице есть остаток вне диапазона 0–10 000 000")
+    project_store = store()
+    if project_store is STORE:
+        raise HTTPException(409, "У этого старого проекта нет своего склада. Откройте новый проект из файлов.")
+    result = _guard(lambda: project_store.import_stock(name, date, entries, replace))
+    workspace_api.ws().touch_project(pid)
+    return result
 
 
 @router.post("/api/plant/{path_kind}/{key}/adjust")

@@ -10,6 +10,7 @@ from hashlib import sha256
 import json
 import re
 import sqlite3
+from uuid import uuid4
 
 from .plant_parse import parse_equipment, KIND_LABEL
 
@@ -30,6 +31,8 @@ TOOL_KINDS = (
     ("gauge", "Калибр, измерительный", r"^(калибр|скоба|пробк|кольц|штанген|микрометр|индикатор|угломер|шаблон)"),
     ("holder", "Оправка, патрон, цанга", r"^(оправк|патрон|цанг|втулк|адаптер|переходн)"),
     ("broach", "Протяжка", r"^протяжк"),
+    ("component", "Компонент", r""),
+    ("part", "Деталь", r""),
     ("other", "Прочее", r""),
 )
 TOOL_KIND_LABEL = {k: label for k, label, _ in TOOL_KINDS}
@@ -66,11 +69,12 @@ def now():
 
 
 class PlantStore:
-    def __init__(self, path, bundle_loader, equipment_file=None, folder=None):
+    def __init__(self, path, bundle_loader, equipment_file=None, folder=None, machine_fallback=None):
         self.path = path
         self.bundle_loader = bundle_loader
         self.equipment_file = equipment_file
         self.folder = folder          # папка с файлами проекта; None — общий комплект
+        self.machine_fallback = machine_fallback
 
     @contextmanager
     def db(self):
@@ -87,6 +91,8 @@ class PlantStore:
                     id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, key TEXT NOT NULL,
                     at TEXT NOT NULL, action TEXT NOT NULL, before TEXT, after TEXT);
                 CREATE TABLE IF NOT EXISTS plant_meta (kind TEXT PRIMARY KEY, seeded TEXT, source TEXT);
+                CREATE TABLE IF NOT EXISTS plant_import (
+                    kind TEXT PRIMARY KEY, source TEXT NOT NULL, content TEXT NOT NULL);
             """)
             yield con
             con.commit()
@@ -100,40 +106,77 @@ class PlantStore:
             from . import sources
             name = next((f["name"] for f in data["files"] if f.get("role") == "Каталог оборудования"), None)
             if not name:
+                if self.machine_fallback is not None:
+                    shared = self.machine_fallback.all("machine")
+                    if shared:
+                        return [{k: v for k, v in row.items() if k not in ("edited", "added", "was")}
+                                for row in shared], "Общий каталог оборудования (копия для проекта)"
                 return [], None
             rows = parse_equipment((self.folder or sources.FOLDER) / name)
             return rows, name
         stock = data.get("stock")
-        if not stock:
+        if not stock or not stock.get("file"):
             return [], None
+        return self._stock_rows(stock["file"], stock.get("date"), stock["rows"])
+
+    @staticmethod
+    def _stock_rows(file, date, entries):
         rows = []
-        for r in stock["rows"]:
+        for r in entries:
             name, unit = split_unit(r["name"])
             rows.append({
                 "key": sha256(f'{r["sheet"]}:{r["row"]}:{r["name"]}'.encode()).hexdigest()[:16],
                 "name": name, "unit": unit, "quantity": r["quantity"], "kind": tool_kind(name), "note": "",
-                "source": {"file": stock["file"], "section": f'{r["sheet"]}!{r.get("column", "A")}{r["row"]}', "excerpt": r["name"],
-                           "date": stock.get("date")},
+                "source": {"file": file, "section": f'{r["sheet"]}!{r.get("column", "A")}{r["row"]}', "excerpt": r["name"],
+                           "date": date},
             })
-        return rows, f'{stock["file"]} на {stock.get("date") or "дату выгрузки"}'
+        return rows, f'{file} на {date or "дату выгрузки"}'
+
+    def import_stock(self, name, date, entries, replace=False):
+        rows, source = self._stock_rows(name, date, entries)
+        if not rows:
+            raise ValueError("Нет читаемых складских позиций. Нужны наименование и остаток.")
+        self.ensure("stock")
+        with self.db() as con:
+            con.execute("BEGIN IMMEDIATE")
+            exists = con.execute("SELECT 1 FROM plant_item WHERE kind='stock' LIMIT 1").fetchone()
+            if exists and not replace:
+                raise ValueError("Склад уже заполнен. Подтвердите его замену.")
+            con.execute("INSERT OR REPLACE INTO plant_import VALUES(?,?,?)",
+                        ("stock", source, json.dumps(rows, ensure_ascii=False)))
+            con.execute("DELETE FROM plant_item WHERE kind='stock'")
+            self._insert_seed(con, "stock", rows, source)
+            self._log(con, "stock", "*", "import", None, {"file": name, "rows": len(rows), "date": date})
+        return {"rows": len(rows), "name": name, "date": date}
 
     def reseed(self, kind):
         """Файл источника заменён: перечитать справочник с нуля (ручные правки этого вида сбрасываются)."""
         with self.db() as con:
             con.execute("DELETE FROM plant_item WHERE kind=?", (kind,))
+            con.execute("DELETE FROM plant_import WHERE kind=?", (kind,))
             con.execute("DELETE FROM plant_change WHERE kind=?", (kind,))
             con.execute("DELETE FROM plant_meta WHERE kind=?", (kind,))
         self.ensure(kind)
 
     def ensure(self, kind):
         with self.db() as con:
-            if con.execute("SELECT 1 FROM plant_meta WHERE kind=?", (kind,)).fetchone():
-                return
-            rows, source = self._seed_rows(kind)
-            con.executemany("INSERT OR REPLACE INTO plant_item(kind,key,content,origin,pos) VALUES(?,?,?,?,?)",
+            meta = con.execute("SELECT source FROM plant_meta WHERE kind=?", (kind,)).fetchone()
+            if meta is not None:
+                if kind != "machine" or meta["source"] is not None or self.machine_fallback is None:
+                    return
+                if con.execute("SELECT 1 FROM plant_item WHERE kind=? LIMIT 1", (kind,)).fetchone() or \
+                        con.execute("SELECT 1 FROM plant_change WHERE kind=? LIMIT 1", (kind,)).fetchone():
+                    return
+            override = con.execute("SELECT source,content FROM plant_import WHERE kind=?", (kind,)).fetchone()
+            rows, source = (json.loads(override["content"]), override["source"]) if override else self._seed_rows(kind)
+            if meta is None or rows:
+                self._insert_seed(con, kind, rows, source)
+
+    def _insert_seed(self, con, kind, rows, source):
+        con.executemany("INSERT OR REPLACE INTO plant_item(kind,key,content,origin,pos) VALUES(?,?,?,?,?)",
                             [(kind, r["key"], json.dumps(r, ensure_ascii=False), json.dumps(r, ensure_ascii=False), i)
                              for i, r in enumerate(rows)])
-            con.execute("INSERT OR REPLACE INTO plant_meta VALUES(?,?,?)", (kind, now(), source))
+        con.execute("INSERT OR REPLACE INTO plant_meta VALUES(?,?,?)", (kind, now(), source))
 
     # ---------- reading ----------
     def all(self, kind, include_deleted=False):
@@ -209,7 +252,7 @@ class PlantStore:
     def add(self, kind, fields):
         allowed = MACHINE_FIELDS if kind == "machine" else STOCK_FIELDS
         item = {f: fields.get(f) for f in allowed}
-        item["key"] = "u" + sha256(f"{now()}{json.dumps(fields, ensure_ascii=False)}".encode()).hexdigest()[:15]
+        item["key"] = "u" + uuid4().hex[:15]
         item["source"] = {"file": None, "section": "добавлено вручную", "excerpt": None}
         if kind == "machine":
             item.setdefault("available", True)
@@ -258,7 +301,8 @@ class PlantStore:
         """Отменить последнее изменение (кроме полного сброса)."""
         self.ensure(kind)
         with self.db() as con:
-            ch = con.execute("SELECT * FROM plant_change WHERE kind=? AND action!='reset' AND action!='undo' "
+            ch = con.execute("SELECT * FROM plant_change WHERE kind=? AND action NOT IN ('reset','undo','import') "
+                             "AND action NOT LIKE 'undone:%' "
                              "AND id > COALESCE((SELECT MAX(id) FROM plant_change WHERE kind=? AND key='*'),0) "
                              "ORDER BY id DESC LIMIT 1", (kind, kind)).fetchone()
             if not ch:

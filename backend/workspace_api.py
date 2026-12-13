@@ -1,4 +1,5 @@
 import json
+from hashlib import sha256
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
@@ -29,6 +30,10 @@ def step_no(n):
     if n not in range(1, len(STEPS) + 1):
         raise HTTPException(404, "Нет такого шага")
     return n
+
+
+class ModelConsent(BaseModel):
+    allow_external: bool = False
 
 
 class NewProject(BaseModel):
@@ -260,6 +265,45 @@ def agent_ask(pid: str, part: str, n: int):
         raise HTTPException(502, str(exc))
     result = guard(lambda: ws().agent_reply(pid, part, n, reply))
     return {"result": result, "model": model, "view": ws().step_view(pid, part, n)}
+
+
+@router.post("/api/ws/projects/{pid}/parts/{part}/steps/{n}/ai-draft")
+def ai_draft(pid: str, part: str, n: int, body: ModelConsent):
+    from . import openai_agent
+    if not body.allow_external:
+        raise HTTPException(422, "Подтвердите отправку данных детали в настроенный ИИ-сервис.")
+    n = step_no(n)
+    packet = guard(lambda: ws().draft_packet(pid, part, n))
+    try:
+        reply, model = openai_agent.ask(packet)
+    except openai_agent.AgentUnavailable as exc:
+        raise HTTPException(503, str(exc))
+    except openai_agent.AgentError as exc:
+        raise HTTPException(502, str(exc))
+    result = guard(lambda: ws().apply_draft(pid, part, n, reply, model, packet["fingerprint"]))
+    return {"result": result, "model": model, "view": ws().step_view(pid, part, n)}
+
+
+@router.post("/api/ws/projects/{pid}/parts/{part}/drawing-vision")
+def drawing_vision(pid: str, part: str, body: ModelConsent):
+    from . import drawing_vision, openai_agent
+    if not body.allow_external:
+        raise HTTPException(422, "Подтвердите отправку страниц чертежа в настроенный ИИ-сервис.")
+    guard(lambda: ws().step_view(pid, part, 1))  # This id must be a drawing, not just any uploaded file.
+    path = guard(lambda: ws().file_path(pid, part))
+    if not path.is_file():
+        raise HTTPException(404, "Чертёж не найден.")
+    digest = sha256(path.read_bytes()).hexdigest()
+    try:
+        result, model = drawing_vision.extract(path)
+    except openai_agent.AgentUnavailable as exc:
+        raise HTTPException(503, str(exc))
+    except openai_agent.AgentError as exc:
+        raise HTTPException(502, str(exc))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    guard(lambda: ws().save_drawing_vision(pid, part, result, model, digest))
+    return {"model": model, "drawing_vision": result}
 
 
 @router.get("/api/ws/projects/{pid}/export/summary.xlsx")

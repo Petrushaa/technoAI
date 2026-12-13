@@ -79,7 +79,7 @@ function FieldRow({f, act, onOpen, setDirty, flash}) {
   const ref = useRef(null);
   useEffect(() => { if (flash && ref.current) ref.current.scrollIntoView({block: "center", behavior: "smooth"}); }, [flash]);
   const ro = f.editable === false || READONLY.test(f.id);
-  const canConfirm = f.value != null && f.value !== "" && ["auto", "edited", "agent"].includes(f.status) && f.editable !== false;
+  const canConfirm = f.value != null && f.value !== "" && ["auto", "edited", "agent"].includes(f.status) && f.editable !== false && !f.provisional;
   const empty = f.value == null || f.value === "";
   const label = f.kind === "machine" ? "Станок" : f.kind === "tool" ? "Инструмент" : /:line$/.test(f.id) ? "Операция в маршруте"
     : f.op ? f.label.replace(/^\d{3}\s/, "") : f.label;
@@ -100,6 +100,8 @@ function FieldRow({f, act, onOpen, setDirty, flash}) {
         {f.was != null && f.was !== f.value && <span className="was">было {fmt(f.was)}</span>}
         {f.kind !== "machine" && f.kind !== "tool" && <Source s={f.source} onOpen={onOpen}/>}
       </div>
+      {f.ai_draft && <div className="reason"><b>Обоснование ИИ:</b> {f.ai_draft.basis}</div>}
+      {f.provisional && !empty && <div className="reason">Черновик: сначала проверьте исходные данные.</div>}
       {f.plant_issue && <div className="reason neg">{f.plant_issue}</div>}
       {f.recheck && <div className="reason neg">{f.recheck}</div>}
       {empty && f.reason && <div className={f.status === "skipped" ? "was" : "reason"}>{f.reason}</div>}
@@ -206,7 +208,11 @@ function AgentResult({res, fields, onClose}) {
     <h3><Icon name="agent"/>ChatGPT{res.model && <span className="was">{res.model}</span>}
       <button className="btn small ghost" style={{marginLeft: "auto"}} type="button" onClick={onClose}>Закрыть</button></h3>
     {res.error ? <p className="err">{res.error}</p> : <>
-      <p>{res.applied.length
+      <p>{res.draft
+        ? res.applied.length
+          ? `Оценок добавлено: ${res.applied.length}. Сверьте каждое значение и его обоснование.`
+          : "Числа не добавлены. Проверьте замечания: для некоторых полей может не хватать исходных данных."
+        : res.applied.length
         ? differ
           ? `Предложений: ${res.applied.length}, из них с выбором программы расходятся ${differ}. Они отмечены у операций ниже: нажмите «Взять этот вариант» или оставьте свой.`
           : `Предложений: ${res.applied.length}. ChatGPT согласен с выбором программы, его доводы показаны у операций ниже.`
@@ -214,7 +220,8 @@ function AgentResult({res, fields, onClose}) {
       {res.rejected.length > 0 && <div className="reason neg">Отклонено программой: {res.rejected.length}.
         {" "}{[...new Set(res.rejected.map(x => x.why))].join(" ")}</div>}
     </>}
-    <p className="was">ChatGPT выбирает только из кандидатов программы и не вводит нормативные числа. Всё остальное программа отклоняет.</p>
+    <p className="was">{res.draft ? "Оценка ИИ не заменяет заводскую норму." :
+      "Станки и инструмент выбираются только из кандидатов программы."}</p>
   </section>;
 }
 
@@ -252,6 +259,7 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
   const [busy, setBusy] = useState("");
   const [agent, setAgent] = useState(false);
   const [err, setErr] = useState("");
+  const draftStage = [4, 6, 7, 8].includes(n);
   const load = () => get(`${base}/steps/${n}`).then(v => { setView(v); setErr(""); }).catch(e => setErr(e.message));
   useEffect(() => { setAgent(false); load(); }, [pid, part, n]);
 
@@ -274,13 +282,47 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
   const s = view.step;
   const compute = () => run("compute", () => post(`${base}/steps/${n}/compute`));
   const askAgent = async () => {
+    if (!window.confirm("Передать данные этого этапа в настроенный ИИ-сервис? Продолжайте только если имеете право делиться этими данными.")) return;
     setBusy("agent"); setAgent(null);
     try {
-      const r = await post(`${base}/steps/${n}/agent-ask`);
+      const r = draftStage
+        ? await post(`${base}/steps/${n}/ai-draft`, {allow_external: true})
+        : await post(`${base}/steps/${n}/agent-ask`);
       setView(r.view); refreshOverview();
-      setAgent({model: r.model, ...r.result});
+      setAgent({model: r.model, draft: draftStage, ...r.result});
     } catch (e) { setAgent({error: e.message}); }
     finally { setBusy(""); }
+  };
+  const readDrawing = async () => {
+    if (!window.confirm("Передать страницы и текст PDF в настроенный ИИ-сервис? Продолжайте только если передача этого чертежа разрешена.")) return;
+    setBusy("vision"); setAgent(null);
+    try {
+      await post(`${base}/drawing-vision`, {allow_external: true});
+      await load();
+      toast("Распознавание готово. Сверьте результат с PDF.");
+    } catch (e) { toast(e.message, true); }
+    finally { setBusy(""); }
+  };
+  const preparePart = async () => {
+    if (!window.confirm("Передать данные этапов в ИИ-сервис? Подтверждённое не изменится. Продолжайте только если имеете право делиться данными этой детали.")) return;
+    let filled = 0, rejected = 0;
+    setAgent(null);
+    setBusy("draft-part");
+    try {
+      await post(`${base}/run`);
+      for (const step of [4, 6, 8, 7]) {
+        const r = await post(`${base}/steps/${step}/ai-draft`, {allow_external: true});
+        filled += (r.result?.applied || []).length;
+        rejected += (r.result?.rejected || []).length;
+      }
+      toast(`Черновик готов. Заполнено полей: ${filled}. Отклонено оценок: ${rejected}. Нужна сверка.`);
+    } catch (e) {
+      toast(`Черновик не завершён. Уже сохранено полей: ${filled}. ${e.message}`, true);
+    } finally {
+      await load();
+      refreshOverview();
+      setBusy("");
+    }
   };
   let primary = null;
   if (s.state === "new") primary = {label: STEP_VERB[n], do: compute, icon: "play"};
@@ -314,8 +356,8 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
           <p>Этап {n} из 8 · {STEP_NAMES[n - 1]}</p>
         </div>
         <div className="wh-nav">
-          <button className="btn" type="button" disabled={n === 1} onClick={() => onGo(n - 1)}><Icon name="back"/>Назад</button>
-          <button className="btn next" type="button" onClick={() => onGo(n < 8 ? n + 1 : "release")}>
+          <button className="btn" type="button" disabled={n === 1 || busy === "draft-part"} onClick={() => onGo(n - 1)}><Icon name="back"/>Назад</button>
+          <button className="btn next" type="button" disabled={busy === "draft-part"} onClick={() => onGo(n < 8 ? n + 1 : "release")}>
             {n < 8 ? "Далее" : "К сводной"}<Icon name="arrow"/></button>
         </div>
       </div>
@@ -335,6 +377,12 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
           </dl>
           <button className="btn wide" type="button" onClick={() => onOpenSource({file: view.part.file, page: 1, file_id: part})}>
             <Icon name="pdf"/>Открыть чертёж</button>
+          {(n === 1 || n === 2) && <button className="btn wide" type="button" disabled={!!busy} onClick={readDrawing}>
+            <Icon name="agent"/>{busy === "vision" ? "Читаю чертёж…" : "Распознать чертёж ИИ"}
+          </button>}
+          {n === 1 && <button className="btn wide" type="button" disabled={!!busy} onClick={preparePart}>
+            <Icon name="agent"/>{busy === "draft-part" ? "Готовлю черновик…" : "Подготовить черновик детали"}
+          </button>}
         </section>
         {parts.length > 1 && <section className="card info">
           <h3>Другие детали</h3>
@@ -344,6 +392,19 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
       </aside>
 
       <div className="wiz-main">
+        {view.drawing_vision && <section className="card info">
+          <h3>Чертёж: распознано ИИ, нужна сверка</h3>
+          <p>Листов обработано: {view.drawing_vision.pages_analyzed} из {view.drawing_vision.total_pages}. Не используйте непроверенные размеры для производства.</p>
+          {(view.drawing_vision.warnings || []).map((w, i) => <p className="reason" key={i}>{w}</p>)}
+          <dl>{(view.drawing_vision.fields || []).map((f, i) => <div key={i}>
+            <dt>{f.label}</dt>
+            <dd>{String(f.value)} {f.unit || ""}<br/>
+              <Source s={{file: view.part.file, page: f.page, file_id: part, excerpt: f.evidence}} onOpen={onOpenSource}/>
+              {f.evidence && <span className="reason"> {f.evidence}</span>}
+              {f.confidence && <span className="reason"> · {({clear: "читается", uncertain: "сомнительно"})[f.confidence] || f.confidence}</span>}
+            </dd>
+          </div>)}</dl>
+        </section>}
         {s.state === "new" ? <section className="card blank-state">
           <span className="big-ico"><Icon name={STEP_ICON(n)}/></span>
           <h3>{STEP_NAMES[n - 1]}: этап ещё не посчитан</h3>
@@ -380,9 +441,11 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
         </section>
         {s.state !== "new" && <section className="card ai-card">
           <div className="todo-h"><Icon name="agent"/><h3>ChatGPT</h3></div>
-          <p>{n === 3 || n === 5 ? "Предложит станок или инструмент из кандидатов программы и объяснит выбор." : "Проверит поля этапа и напишет замечания."} Решение остаётся за вами.</p>
+          <p>{n === 3 || n === 5 ? "Предложит станок или инструмент из кандидатов программы и объяснит выбор." : draftStage ? (n === 7 ? "Предложит содержание переходов и отметит, что нужно сверить. Список операций не меняется."
+            : "Заполнит обоснованные пропуски как оценки с пояснениями. Подтверждённое не перезапишет.")
+            : "Проверит поля этапа и напишет замечания."} Решение остаётся за вами.</p>
           <button className="btn wide" type="button" disabled={!!busy} onClick={askAgent}>
-            {busy === "agent" ? <span className="spin" aria-hidden="true"/> : <Icon name="agent"/>}{busy === "agent" ? "ChatGPT думает…" : "Спросить ChatGPT"}</button>
+            {busy === "agent" ? <span className="spin" aria-hidden="true"/> : <Icon name="agent"/>}{busy === "agent" ? "ChatGPT думает…" : draftStage ? "Подготовить черновик ИИ" : "Спросить ChatGPT"}</button>
         </section>}
         {agent && <AgentResult res={agent} fields={view.fields} onClose={() => setAgent(null)}/>}
         {s.state !== "new" && <Remarks list={view.remarks} fields={view.fields}/>}

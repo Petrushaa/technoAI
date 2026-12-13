@@ -3,11 +3,17 @@ name: Deploy to Server
 on:
   push:
     branches:
-      - main 
+      - main
+
+permissions: {}
+
+concurrency:
+  group: technoai-server
+  cancel-in-progress: false
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
-
     steps:
       - name: Deploy via SSH
         uses: appleboy/ssh-action@v1.0.3
@@ -16,17 +22,12 @@ jobs:
           username: ${{ secrets.SERVER_USER }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
           port: 22
+          command_timeout: 20m
           script: |
+            set -eu
             cd TechnoAI-Sber-Hackathon/
-            git pull origin main
-            if [ -n "$(docker compose ps -q)" ]; then
-              echo "Проект уже запущен. Пересобираем и перезапускаем..."
-              docker compose up -d --build --force-recreate
-            else
-              echo "Проект не запущен. Поднимаем с нуля..."
-              docker compose up -d --build
-            fi
-            
-            # Удаляем старые неиспользуемые образы, чтобы не забивать диск
-            docker image prune -f
-            
+            test "$(git branch --show-current)" = main
+            git pull --ff-only origin main
+            docker compose config --quiet
+            docker compose up -d --build --wait --wait-timeout 120
+            docker compose ps

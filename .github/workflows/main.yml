@@ -17,7 +17,7 @@ jobs:
           key: ${{ secrets.SSH_PRIVATE_KEY }}
           port: 22
           script: |
-            cd winless/
+            cd TechnoAI-Sber-Hackathon/
             git pull origin main
             if [ -n "$(docker compose ps -q)" ]; then
               echo "Проект уже запущен. Пересобираем и перезапускаем..."

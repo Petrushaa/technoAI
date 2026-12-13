@@ -346,7 +346,7 @@ def ask_question(pid: str, part: str, n: int, body: StageQuestion):
                 value = None
             return {"label": f["label"][:100], "unit": f["unit"], "value": value, "status": f["status"]}
 
-        fields = view["fields"]
+        fields = [f for f in view["fields"] if not f.get("context_only")]
         context["fields"] = [entry(f) for f in fields[:24]]
         context["fields_truncated"] = len(fields) > 24
     try:
@@ -368,6 +368,10 @@ def ai_draft(pid: str, part: str, n: int, body: ModelConsent):
         raise HTTPException(422, "Подтвердите отправку данных детали в настроенный ИИ-сервис.")
     n = step_no(n)
     packet = guard(lambda: ws().draft_packet(pid, part, n))
+    if n == 8 and not packet["data"]["eligible"]:
+        result = guard(lambda: ws().apply_draft(pid, part, n, {"estimates": [], "remarks": []},
+                                               None, packet["fingerprint"]))
+        return {"result": result, "model": None, "view": ws().step_view(pid, part, n)}
     try:
         reply, model = openai_agent.ask(packet)
     except openai_agent.AgentUnavailable as exc:

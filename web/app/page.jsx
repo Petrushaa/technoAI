@@ -211,7 +211,7 @@ export default function Page() {
       case "problems": return <ProblemsView ov={ov} onOpenStep={openStep} onTask={() => go({type: "task"})}/>;
       case "step": return <StepView key={view.part} pid={pid} part={view.part} n={view.n} focus={focus} setDirty={setDirty} toast={toast}
         parts={ov.parts} onPart={openPart}
-        onGo={n => n === "release" ? go({type: "release"}) : openStep(view.part, n)}
+        onGo={(n, field) => n === "release" ? go({type: "release"}) : openStep(view.part, n, field)}
         onOpenSource={openSource} onEquipment={() => go({type: "machines"})}
         onCatalogFiles={() => go({type: "files"})} refreshOverview={() => refresh()}/>;
       case "stock": return <StockView toast={toast} onChanged={() => refresh()}/>;

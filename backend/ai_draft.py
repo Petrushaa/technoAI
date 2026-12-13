@@ -1,5 +1,6 @@
 """Structured estimates for review, never a source of approved shop-floor norms."""
 import math
+import re
 
 FIELDS = {
     4: {"surface", "z"},
@@ -11,7 +12,7 @@ TASKS = {
     4: "Предложи поверхность и ориентировочный припуск на сторону, если материал, геометрия, тип заготовки и переход это обосновывают.",
     6: "Предложи предварительные D, L, i, t, S и V для конкретного перехода. D и L бери с чертежа; не подменяй фактические обороты.",
     7: "Предложи краткое черновое содержание каждой существующей операции: действие, поверхность, контроль и что сверить. Используй выбранные ресурсы; не добавляй операции или вымышленные назначения. Числа не дублируй и не заменяй.",
-    8: "Предложи черновые Тв, процент обслуживания и Тпз только при известном объёме работ. Для нережущих операций можно предложить То. Не вычисляй итоги.",
+    8: "Перенеси явно указанные То, Тв, процент обслуживания и Тпз из выдержки для этой же операции. Не используй данные другой операции, не пересчитывай единицы и не вычисляй итоги.",
 }
 
 def eligible(step, f):
@@ -23,6 +24,23 @@ def eligible(step, f):
         # A cutting operation should derive its time from cutting modes, not guess.
         return "технологической карте или замеру" in (f.get("reason") or "")
     return key in FIELDS.get(step, ())
+
+def norm_quote(field, value, basis, source):
+    quote = " ".join(basis.split())
+    key = field.rsplit(":", 1)[-1]
+    if not quote or len(quote) > 400 or quote not in " ".join(source.split()):
+        return None
+    labels = {"to": r"(?<!\w)(?:то|основное время)(?!\w)",
+              "tv": r"(?<!\w)(?:тв|вспомогательное время)(?!\w)",
+              "a": r"(?<!\w)(?:а|обслуживание и отдых)(?!\w)",
+              "tpz": r"(?<!\w)(?:тпз|подготовительно[ -]заключительное время)(?!\w)"}
+    unit = r"%" if key == "a" else r"(?:мин(?:ут(?:а|ы)?)?\.?)(?!\w)"
+    pattern = labels[key] + r"\s*[:=—–-]?\s*([0-9]+(?:[.,][0-9]+)?)\s*" + unit
+    matches = re.findall(pattern, quote, re.I)
+    if len(matches) == 1 and float(matches[0].replace(",", ".")) == value:
+        return quote
+    return None
+
 
 def proposal_value(f, raw):
     key = f["id"].split(":")[-1]

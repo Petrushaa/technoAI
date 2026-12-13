@@ -20,10 +20,11 @@ function Source({s, onOpen}) {
 }
 
 function NumberInput({f, onSave, setDirty}) {
-  const [v, setV] = useState(f.value ?? "");
+  const saved = "n_actual" in f ? f.n_actual ?? "" : f.value ?? "";
+  const [v, setV] = useState(saved);
   const [busy, setBusy] = useState(false);
-  const orig = useRef(f.value ?? "");
-  useEffect(() => { setV(f.value ?? ""); orig.current = f.value ?? ""; }, [f.value]);
+  const orig = useRef(saved);
+  useEffect(() => { setV(saved); orig.current = saved; }, [saved]);
   const changed = String(v) !== String(orig.current);
   useEffect(() => { setDirty(f.id, changed); return () => setDirty(f.id, false); }, [changed]);
   const save = async () => {
@@ -32,14 +33,20 @@ function NumberInput({f, onSave, setDirty}) {
     try { await onSave(f.id, v === "" ? null : v); } finally { setBusy(false); }
   };
   const isNum = f.kind === "number";
+  if (f.context_only) {
+    return <textarea className="inp text" aria-label={f.label} rows={3} maxLength={2000}
+      value={v} placeholder="Название источника и строка с нормами"
+      onChange={e => setV(e.target.value)} onBlur={save}/>;
+  }
   if (f.options && f.kind === "text" && !f.options[0]?.key) {
     return <select className="inp text" value={v} aria-label={f.label}
       onChange={e => { setV(e.target.value); onSave(f.id, e.target.value); }}>
       {[...new Set([v, ...f.options])].filter(x => x !== "").map(o => <option key={o}>{o}</option>)}
     </select>;
   }
-  return <input className={"inp " + (isNum ? "num" : "text") + (v === "" ? " empty" : "")} aria-label={f.label}
-    inputMode={isNum ? "decimal" : undefined} value={v} placeholder={isNum ? "—" : "Не задано"}
+  return <input className={"inp " + (isNum ? "num" : "text") + (v === "" ? " empty" : "")} aria-label={"n_actual" in f ? f.label.slice(0, 3) + " Фактические обороты n" : f.label}
+    inputMode={isNum ? "decimal" : undefined} value={v}
+    placeholder={"n_actual" in f ? "Введите обороты" : isNum ? "—" : "Не задано"}
     onChange={e => setV(isNum ? e.target.value.replace(/[^0-9.,]/g, "") : e.target.value)}
     onBlur={save} onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); if (e.key === "Escape") setV(orig.current); }}/>;
 }
@@ -79,12 +86,12 @@ function Choice({f, onSave, onAccept, onOpen}) {
 
 function FieldRow({f, act, onOpen, setDirty, flash}) {
   const ref = useRef(null);
-  useEffect(() => { if (flash && ref.current) ref.current.scrollIntoView({block: "center", behavior: "smooth"}); }, [flash]);
+  useEffect(() => { if (flash && ref.current) focusReviewField(ref.current); }, [flash]);
   const ro = f.editable === false || READONLY.test(f.id);
-  const canConfirm = f.value != null && f.value !== "" && ["auto", "edited", "agent"].includes(f.status) && f.editable !== false && !f.provisional;
+  const canConfirm = !f.context_only && f.value != null && f.value !== "" && ["auto", "edited", "agent"].includes(f.status) && f.editable !== false && !f.provisional;
   const empty = f.value == null || f.value === "";
   const label = f.kind === "machine" ? "Станок" : f.kind === "tool" ? "Инструмент" : /:line$/.test(f.id) ? "Операция в маршруте"
-    : f.op ? f.label.replace(/^\d{3}\s/, "") : f.label;
+    : "n_actual" in f ? "Фактические обороты n" : f.op ? f.label.replace(/^\d{3}\s/, "") : f.label;
   return <div className={"frow" + (flash ? " flash" : "")} id={"f-" + f.id} ref={ref} tabIndex={-1}>
     <div className="flabel">{label}{f.formula && <span className="formula">{f.formula}</span>}</div>
     <div className="fval">
@@ -96,6 +103,9 @@ function FieldRow({f, act, onOpen, setDirty, flash}) {
       {f.unit && <span className="unit">{f.unit}</span>}
     </div>
     <div className="fmeta">
+      {f.context_only ? <div className="reason">Укажите название источника и вставьте точную строку для этой операции, например «Тв: 0,4 мин». Черновик ИИ использует эту выдержку. При замене источника связанные оценки будут сняты.</div> : <>
+      {"n_calc" in f && f.n_calc != null && <div className="reason">Расчётное значение: {fmt(f.n_calc)} {f.unit} (не фактическая настройка станка).</div>}
+      {f.id.endsWith(":tv") && <div className="reason">На одну деталь: установка, снятие, вспомогательные замеры и другие действия вне основной обработки. Не Тпз на партию.</div>}
       <div className="line">
         <span className={"st " + ({confirmed: "confirmed", skipped: "new", empty: "questions", edited: "computed", agent: "computed", auto: "computed"}[f.status] || "new")}>
           <i aria-hidden="true"/><span>{STATUS_WORD[f.status] || f.status}</span></span>
@@ -108,7 +118,11 @@ function FieldRow({f, act, onOpen, setDirty, flash}) {
           <div>Это значение без припуска. Уточните размер заготовки перед подтверждением.</div>}
       </div>}
       {f.ai_draft && <div className="reason"><b>Обоснование ИИ:</b> {f.ai_draft.basis}</div>}
-      {f.provisional && !empty && <div className="reason">Черновик: сначала проверьте исходные данные.</div>}
+      {f.provisional && !empty && <div className="reason">{"n_actual" in f
+        ? "Для сверки введите фактические обороты в поле выше."
+        : f.id.endsWith(":to") && f.time_basis === "calculated_rpm"
+        ? "Черновик: на этапе 6 нужны фактические обороты."
+        : "Черновик: сначала проверьте исходные данные."}</div>}
       {f.plant_issue && <div className="reason neg">{f.plant_issue}</div>}
       {f.recheck && <div className="reason neg">{f.recheck}</div>}
       {empty && f.reason && <div className={f.status === "skipped" ? "was" : "reason"}>{f.reason}</div>}
@@ -118,6 +132,7 @@ function FieldRow({f, act, onOpen, setDirty, flash}) {
         {empty && f.required && f.status !== "skipped" && <button className="btn small ghost" type="button"
           onClick={() => act.skip(f.id)}>Оставить пустым</button>}
       </div>}
+    </>}
     </div>
   </div>;
 }
@@ -217,7 +232,8 @@ function AgentResult({res, fields, onClose, onField, stage}) {
       <p>{res.draft
         ? res.applied.length
           ? `Оценок добавлено: ${res.applied.length}. Сверьте каждое значение и его обоснование.`
-          : "Числа не добавлены. Проверьте замечания: для некоторых полей может не хватать исходных данных."
+          : res.remaining?.length ? "Ничего не заполнено: для полей ниже нужен источник."
+          : "Значения не добавлены. Проверьте замечания."
         : res.review ? "Проверка завершена. Если замечание связано с полем, нажмите на него, чтобы перейти к этому полю."
         : res.applied.length
         ? differ
@@ -228,6 +244,12 @@ function AgentResult({res, fields, onClose, onField, stage}) {
         const f = reviewTarget(id, fields, stage);
         return f && <li key={id}><button type="button" className="remark-link" onClick={() => onField(f.id)}>
           {f.label}<span className="remark-go">Перейти к полю ↗</span>
+        </button></li>;
+      })}</ul>}
+      {res.remaining?.length > 0 && <ul className="remarks result-targets">{res.remaining.map(r => {
+        const f = reviewTarget(r.field, fields, stage);
+        return f && <li key={f.id}><button className="remark-link" type="button" onClick={() => onField(r.source_field)}>
+          <b>{f.label}: </b>{r.why}<span className="remark-go">К источнику ↗</span>
         </button></li>;
       })}</ul>}
       {res.rejected.length > 0 && <div className="reason neg">Отклонено программой: {res.rejected.length}.
@@ -313,6 +335,12 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
   const s = view.step;
   const compute = () => run("compute", () => post(`${base}/steps/${n}/compute`));
   const askAgent = async () => {
+    if (n === 8 && !view.fields.some(f => f.context_only && f.value)) {
+      const first = view.fields.find(f => f.context_only);
+      toast("Добавьте выдержку из техкарты, норматива или замера в строку «Источник нормы времени».");
+      if (first) goToField(first.id);
+      return;
+    }
     if (!window.confirm("Передать данные этого этапа в настроенный ИИ-сервис? Продолжайте только если имеете право делиться этими данными.")) return;
     setBusy("agent"); setAgent(null);
     try {
@@ -359,14 +387,20 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
       setBusy("");
     }
   };
+  const blocked = stale ? [] : n === 6 ? view.fields
+    .filter(f => "n_actual" in f && f.n_actual == null)
+    .map(f => ({op: f.op, step: 6, field: f.id, text: "Укажите фактические обороты"}))
+    : n === 7 ? view.fields.flatMap(f => (f.blocker_targets || []).map(x => ({...x, op: f.op}))) : [];
+  const draftCopy = n === 7 ? "Предложить описание переходов"
+    : n === 8 ? "Заполнить время по источникам" : "Предложить значения для пустых полей";
   let primary = null;
   if (s.state === "new") primary = {label: STEP_VERB[n], do: compute, icon: "play"};
   else if (s.state === "recheck") primary = {label: "Пересчитать и сверить заново", do: compute, icon: "refresh"};
   else if (s.state !== "confirmed") primary = {label: "Подтвердить этап", do: () => act.confirm(null), icon: "check"};
 
   const what = s.state === "new" ? STEP_HINT[n]
-    : s.state === "questions" ? `Заполните пустые обязательные поля (${s.questions}) или отметьте «Оставить пустым». Подтверждение отметит сверенными все заполненные значения.`
-    : s.state === "computed" ? "Проверьте значения в центре. Кнопка ниже отметит все заполненные поля этапа как сверенные."
+    : s.state === "questions" ? `Заполните пустые обязательные поля (${s.questions}) или отметьте «Оставить пустым». Подтверждение отметит только значения, готовые к сверке.`
+    : s.state === "computed" ? "Проверьте значения в центре. Кнопка подтвердит только поля без блокировок."
     : s.state === "recheck" ? (s.why || "Данные изменились после сверки.") + " Пересчитайте этап и подтвердите заново."
     : n < 8 ? "Этап сверен. Переходите к следующему кнопкой «Далее»." : "Все этапы детали сверены. Можно выгружать сводную Тшт и Тпз.";
 
@@ -381,7 +415,7 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
   const facts = view.part.facts || {};
   const steps = view.part_steps || [];
   const empty = view.fields.filter(f => (f.value == null || f.value === "") && f.required && f.status !== "skipped").length;
-  const pending = view.fields.filter(f => ["auto", "edited", "agent"].includes(f.status) && f.value != null && f.value !== "").length;
+  const pending = view.fields.filter(f => !f.context_only && ["auto", "edited", "agent"].includes(f.status) && f.value != null && f.value !== "").length;
 
   const goToField = id => {
     if (stale || !reviewTarget(id, view.fields, n)) return;
@@ -487,6 +521,13 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
             {empty > 0 && <li className="q"><b>{empty}</b> пустых обязательных полей</li>}
             {pending > 0 && <li><b>{pending}</b> значений ждут сверки</li>}
           </ul>}
+          {blocked.length > 0 && <ul className="remarks result-targets" aria-label="Что мешает подтвердить этап">
+            {blocked.map((b, idx) => <li key={b.step + b.field + idx}>
+              <button className="remark-link" type="button" onClick={() => b.step === n ? goToField(b.field) : onGo(b.step, b.field)}>
+                <b>{opInfo[b.op]?.number}: </b>{b.text}<span className="remark-go">К полю этапа {b.step} ↗</span>
+              </button>
+            </li>)}
+          </ul>}
           {primary && s.state !== "new" && <button className="btn primary big wide" type="button" disabled={!!busy} onClick={primary.do}>
             {busy && busy !== "save" && busy !== "agent" ? <span className="spin" aria-hidden="true"/> : <Icon name={primary.icon}/>}{primary.label}</button>}
           {s.state !== "new" && <button className="btn wide" type="button" disabled={!!busy} onClick={compute}><Icon name="refresh"/>Пересчитать этап</button>}
@@ -494,10 +535,11 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
         {s.state !== "new" && <section className="card ai-card">
           <div className="todo-h"><Icon name="agent"/><h3>ChatGPT</h3></div>
           <p>{n === 3 || n === 5 ? "Предложит станок или инструмент из кандидатов программы и объяснит выбор." : draftStage ? (n === 7 ? "Предложит содержание переходов и отметит, что нужно сверить. Список операций не меняется."
-            : "Заполнит обоснованные пропуски как оценки с пояснениями. Подтверждённое не перезапишет.")
+            : n === 8 ? "Перенесёт время из выдержек по каждой операции. Программа считает итоги. Уже заполненные поля не изменятся."
+            : "Предложит значения с пояснениями. Уже заполненные поля не изменятся.")
             : "Проверит поля этапа и напишет замечания."} Решение остаётся за вами.</p>
           <button className="btn wide" type="button" disabled={!!busy} onClick={askAgent}>
-            {busy === "agent" ? <span className="spin" aria-hidden="true"/> : <Icon name="agent"/>}{busy === "agent" ? "ChatGPT думает…" : draftStage ? "Подготовить черновик ИИ" : "Спросить ChatGPT"}</button>
+            {busy === "agent" ? <span className="spin" aria-hidden="true"/> : <Icon name="agent"/>}{busy === "agent" ? "ChatGPT думает…" : draftStage ? draftCopy : "Спросить ChatGPT"}</button>
         </section>}
         {!stale && <StepQuestion key={base + ":" + n} base={base} n={n} disabled={!!busy}/>}
         {agent && <AgentResult res={agent} fields={view.fields} stage={n} onField={goToField} onClose={() => setAgent(null)}/>}

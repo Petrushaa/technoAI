@@ -61,7 +61,8 @@ def test_ai_draft_validates_values_and_respects_user_changes(client, case, monke
                   6: {"d":40, "l":60, "i":1, "s":0.2, "v":60},
                   7: {"instruction":"Проточить поверхность и проверить диаметр после обработки."},
                   8: {"tv":0.4, "a":5, "tpz":2}}[step]
-        good = [{"field": key, "value": values[key.split(":")[-1]], "basis":"Учебный пример; сверить по карте"}
+        good = [{"field": key, "value": values[key.split(":")[-1]], "basis": ({"tv": "Тв: 0,4 мин", "a": "а: 5%", "tpz": "Тпз: 2 мин"}[key.split(":")[-1]]
+                            if step == 8 else "Учебный пример; сверить по карте")}
                 for key in packet["data"]["eligible"] if key.startswith("turn:") and key.split(":")[-1] in values]
         return {"estimates": [{"field":"turn:n", "value":300,"basis":"Not allowed"}, *good],
                 "remarks":[]}, "test-draft"
@@ -85,6 +86,7 @@ def test_ai_draft_validates_values_and_respects_user_changes(client, case, monke
     post(6, "value", {"field":"turn:n","value":300})
     seven = post(7, "ai-draft", consent)
     assert field(seven["view"], "turn:instruction")["status"] == "agent"
+    post(8, "value", {"field":"turn:norm_source","value":"Учебный замер. Тв: 0,4 мин; а: 5%; Тпз: 2 мин."})
     eight = post(8, "ai-draft", consent)
     assert field(eight["view"], "turn:tsht")["value"] == 1.47
     assert field(eight["view"], "turn:tsht")["provisional"]

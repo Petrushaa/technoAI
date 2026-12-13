@@ -363,15 +363,18 @@ def ask_question(pid: str, part: str, n: int, body: StageQuestion):
 
 @router.post("/api/ws/projects/{pid}/parts/{part}/steps/{n}/ai-draft")
 def ai_draft(pid: str, part: str, n: int, body: ModelConsent):
-    from . import openai_agent
-    if not body.allow_external:
-        raise HTTPException(422, "Подтвердите отправку данных детали в настроенный ИИ-сервис.")
+    from . import ai_draft as draft_rules, openai_agent
     n = step_no(n)
+    if n != 8 and not body.allow_external:
+        raise HTTPException(422, "Подтвердите отправку данных детали в настроенный ИИ-сервис.")
     packet = guard(lambda: ws().draft_packet(pid, part, n))
-    if n == 8 and not packet["data"]["eligible"]:
-        result = guard(lambda: ws().apply_draft(pid, part, n, {"estimates": [], "remarks": []},
+    if n == 8:
+        sources = packet["data"]["norm_sources"]
+        estimates = [x for fid in packet["data"]["eligible"]
+                     if (x := draft_rules.norm_candidate(fid, sources[fid.rsplit(":", 1)[0]]))]
+        result = guard(lambda: ws().apply_draft(pid, part, n, {"estimates": estimates, "remarks": []},
                                                None, packet["fingerprint"]))
-        return {"result": result, "model": None, "view": ws().step_view(pid, part, n)}
+        return {"result": {**result, "from_sources": True}, "model": None, "view": ws().step_view(pid, part, n)}
     try:
         reply, model = openai_agent.ask(packet)
     except openai_agent.AgentUnavailable as exc:

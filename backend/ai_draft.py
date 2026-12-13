@@ -25,21 +25,29 @@ def eligible(step, f):
         return "технологической карте или замеру" in (f.get("reason") or "")
     return key in FIELDS.get(step, ())
 
-def norm_quote(field, value, basis, source):
-    quote = " ".join(basis.split())
+def norm_candidate(field, source):
+    """Read one explicitly labelled scalar, scoped to one operation."""
     key = field.rsplit(":", 1)[-1]
-    if not quote or len(quote) > 400 or quote not in " ".join(source.split()):
-        return None
-    labels = {"to": r"(?<!\w)(?:то|основное время)(?!\w)",
-              "tv": r"(?<!\w)(?:тв|вспомогательное время)(?!\w)",
-              "a": r"(?<!\w)(?:а|обслуживание и отдых)(?!\w)",
-              "tpz": r"(?<!\w)(?:тпз|подготовительно[ -]заключительное время)(?!\w)"}
+    labels = {"to": r"(?:то|основное время)",
+              "tv": r"(?:тв|вспомогательное время)",
+              "a": r"(?:[аa]|обслуживание и отдых)",
+              "tpz": r"(?:тпз|подготовительно[ -]заключительное время)"}
     unit = r"%" if key == "a" else r"(?:мин(?:ут(?:а|ы)?)?\.?)(?!\w)"
-    pattern = labels[key] + r"\s*[:=—–-]?\s*([0-9]+(?:[.,][0-9]+)?)\s*" + unit
-    matches = re.findall(pattern, quote, re.I)
-    if len(matches) == 1 and float(matches[0].replace(",", ".")) == value:
-        return quote
-    return None
+    text = " ".join(source.split())
+    pattern = (r"(?<!\w)" + labels[key] + r"(?!\w)\s*[:=—–]\s*"
+               r"([0-9]+(?:[.,][0-9]+)?)\s*" + unit +
+               r"(?!\s*(?:[/±–−-]|или\b|до\s+\d))")
+    matches = list(re.finditer(pattern, text, re.I))
+    values = {float(m[1].replace(",", ".")) for m in matches}
+    labels_seen = len(re.findall(r"(?<!\w)" + labels[key] + r"(?!\w)\s*[:=—–]", text, re.I))
+    if len(values) != 1 or labels_seen != len(matches):
+        return None
+    return {"field": field, "value": values.pop(), "basis": matches[0][0]}
+
+
+def norm_quote(field, value, basis, source):
+    match = norm_candidate(field, source)
+    return match["basis"] if match and match["value"] == value and basis == match["basis"] else None
 
 
 def proposal_value(f, raw):

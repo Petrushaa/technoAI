@@ -39,33 +39,57 @@ function Source({s, onOpen}) {
 function NumberInput({f, onSave, setDirty}) {
   const saved = "n_actual" in f ? f.n_actual ?? "" : f.value ?? "";
   const [v, setV] = useState(saved);
-  const [busy, setBusy] = useState(false);
   const orig = useRef(saved);
-  useEffect(() => { setV(saved); orig.current = saved; }, [saved]);
-  const changed = String(v) !== String(orig.current);
-  useEffect(() => { setDirty(f.id, changed); return () => setDirty(f.id, false); }, [changed]);
-  const save = async () => {
-    if (!changed || busy) return;
-    setBusy(true);
-    try { await onSave(f.id, v === "" ? null : v); } finally { setBusy(false); }
+  const draft = useRef(saved);
+  const pending = useRef(null);
+  const mark = value => {
+    draft.current = value;
+    setV(value);
+    setDirty(f.id, String(value) !== String(orig.current));
+  };
+  useEffect(() => () => setDirty(f.id, false), [setDirty, f.id]);
+  useEffect(() => {
+    if (!pending.current && String(draft.current) === String(orig.current)) {
+      orig.current = saved;
+      draft.current = saved;
+      setV(saved);
+    }
+  }, [saved]);
+  const save = () => {
+    if (pending.current || String(draft.current) === String(orig.current)) return;
+    const sent = draft.current;
+    const job = onSave(f.id, sent === "" ? null : sent, result => {
+      const field = result?.fields?.find(x => x.id === f.id);
+      if (!field) return;
+      const committed = "n_actual" in field ? field.n_actual ?? "" : field.value ?? "";
+      const unchanged = String(draft.current) === String(sent);
+      orig.current = committed;
+      if (unchanged) {
+        draft.current = committed;
+        setV(committed);
+      }
+      setDirty(f.id, String(draft.current) !== String(orig.current));
+    });
+    pending.current = job;
+    void job.finally(() => { pending.current = null; });
   };
   const isNum = f.kind === "number";
   if (f.context_only) {
     return <textarea className="inp text" aria-label={f.label} rows={3} maxLength={2000}
       value={v} placeholder="Название источника и строка с нормами"
-      onChange={e => setV(e.target.value)} onBlur={save}/>;
+      onChange={e => mark(e.target.value)} onBlur={save}/>;
   }
   if (f.options && f.kind === "text" && !f.options[0]?.key) {
     return <select className="inp text" value={v} aria-label={f.label}
-      onChange={e => { setV(e.target.value); onSave(f.id, e.target.value); }}>
+      onChange={e => { mark(e.target.value); save(); }} onBlur={save}>
       {[...new Set([v, ...f.options])].filter(x => x !== "").map(o => <option key={o}>{o}</option>)}
     </select>;
   }
   return <input className={"inp " + (isNum ? "num" : "text") + (v === "" ? " empty" : "")} aria-label={"n_actual" in f ? f.label.slice(0, 3) + " Фактические обороты n" : f.label}
     inputMode={isNum ? "decimal" : undefined} value={v}
     placeholder={"n_actual" in f ? "Введите обороты" : isNum ? "—" : "Не задано"}
-    onChange={e => setV(isNum ? e.target.value.replace(/[^0-9.,]/g, "") : e.target.value)}
-    onBlur={save} onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); if (e.key === "Escape") setV(orig.current); }}/>;
+    onChange={e => mark(isNum ? e.target.value.replace(/[^0-9.,]/g, "") : e.target.value)}
+    onBlur={save} onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); if (e.key === "Escape") mark(orig.current); }}/>;
 }
 
 function Choice({f, onSave, onAccept, onOpen}) {
@@ -120,12 +144,12 @@ function FieldRow({f, act, onOpen, setDirty, flash}) {
       {f.unit && <span className="unit">{f.unit}</span>}
     </div>
     <div className="fmeta">
-      {f.context_only ? <div className="reason">Укажите название источника и вставьте точную строку для этой операции, например «Тв: 0,4 мин». Черновик ИИ использует эту выдержку. При замене источника связанные оценки будут сняты.</div> : <>
+      {f.context_only ? <div className="reason">Укажите название источника и вставьте точную строку для этой операции, например «Тв: 0,4 мин». Программа берёт однозначные значения прямо из этой выдержки. При замене источника связанные оценки будут сняты.</div> : <>
       {"n_calc" in f && f.n_calc != null && <div className="reason">Расчётное значение: {fmt(f.n_calc)} {f.unit} (не фактическая настройка станка).</div>}
       {f.id.endsWith(":tv") && <div className="reason">На одну деталь: установка, снятие, вспомогательные замеры и другие действия вне основной обработки. Не Тпз на партию.</div>}
       <div className="line">
         <span className={"st " + ({confirmed: "confirmed", skipped: "new", empty: "questions", edited: "computed", agent: "computed", auto: "computed"}[f.status] || "new")}>
-          <i aria-hidden="true"/><span>{STATUS_WORD[f.status] || f.status}</span></span>
+          <i aria-hidden="true"/><span>{f.status === "agent" && f.ai_draft?.source_kind === "norm_excerpt" ? "Из источника, не сверено" : STATUS_WORD[f.status] || f.status}</span></span>
         {f.was != null && f.was !== f.value && <span className="was">было {fmt(f.was)}</span>}
         {f.kind !== "machine" && f.kind !== "tool" && <Source s={f.source} onOpen={onOpen}/>}
       </div>
@@ -134,7 +158,7 @@ function FieldRow({f, act, onOpen, setDirty, flash}) {
         {f.drawing_ocr.basis === "part_envelope" && f.status !== "confirmed" &&
           <div>Это значение без припуска. Уточните размер заготовки перед подтверждением.</div>}
       </div>}
-      {f.ai_draft && <div className="reason"><b>Обоснование ИИ:</b> {f.ai_draft.basis}</div>}
+      {f.ai_draft && <div className="reason"><b>{f.ai_draft.source_kind === "norm_excerpt" ? "Цитата из источника:" : "Обоснование ИИ:"}</b> {f.ai_draft.basis}</div>}
       {f.provisional && !empty && <div className="reason">{"n_actual" in f
         ? "Для сверки введите фактические обороты в поле выше."
         : f.id.endsWith(":to") && f.time_basis === "calculated_rpm"
@@ -242,8 +266,8 @@ function OpsEditor({ops, onSave, setDirty}) {
 function AgentResult({res, fields, onClose, onField, stage}) {
   const differ = fields.filter(f => f.proposal?.by === "agent" && f.proposal.key && f.proposal.key !== f.value
     && f.status !== "confirmed").length;
-  return <section className="agent" aria-live="polite" aria-label="Ответ ChatGPT">
-    <h3><Icon name="agent"/>ChatGPT{res.model && <span className="was">{res.model}</span>}
+  return <section className="agent" aria-live="polite" aria-label={res.from_sources ? "Результат по источникам" : "Ответ ChatGPT"}>
+    <h3><Icon name="agent"/>{res.from_sources ? "Результат по источникам" : "ChatGPT"}{res.model && <span className="was">{res.model}</span>}
       <button className="btn small ghost" style={{marginLeft: "auto"}} type="button" onClick={onClose}>Закрыть</button></h3>
     {res.error ? <p className="err">{res.error}</p> : <>
       <p>{res.draft
@@ -272,7 +296,7 @@ function AgentResult({res, fields, onClose, onField, stage}) {
       {res.rejected.length > 0 && <div className="reason neg">Отклонено программой: {res.rejected.length}.
         {" "}{[...new Set(res.rejected.map(x => x.why))].join(" ")}</div>}
     </>}
-    {!res.error && !res.review && <p className="was">{res.draft ? "Оценка ИИ не заменяет заводскую норму." :
+    {!res.error && !res.review && <p className="was">{res.draft ? (res.from_sources ? "Проверьте применимость выдержки перед подтверждением." : "Оценка ИИ не заменяет заводскую норму.") :
       "Станки и инструмент выбираются только из кандидатов программы."}</p>}
   </section>;
 }
@@ -312,7 +336,7 @@ export function Stepper({steps, n, onGo, label = "Этапы детали"}) {
   </ol>;
 }
 
-export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOpenSource, onEquipment, onCatalogFiles, refreshOverview, setDirty, toast}) {
+export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOpenSource, onEquipment, onCatalogFiles, refreshOverview, setDirty, trackSave, toast}) {
   const base = `/api/ws/projects/${pid}/parts/${part}`;
   const [view, setView] = useState(null);
   const [busy, setBusy] = useState("");
@@ -338,12 +362,15 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
 
   const run = async (label, fn) => {
     setBusy(label);
-    try { const v = await fn(); if (v) setView(v.view || v); refreshOverview(); }
-    catch (e) { toast(e.message, true); }
+    try { const v = await fn(); if (v) setView(v.view || v); refreshOverview(); return v?.view || v; }
+    catch (e) { toast(e.message, true); return null; }
     finally { setBusy(""); }
   };
   const act = {
-    save: (field, value) => run("save", () => post(`${base}/steps/${n}/value`, {field, value})),
+    save: (field, value, committed) => trackSave(async () => {
+      const result = await run("save", () => post(`${base}/steps/${n}/value`, {field, value}));
+      if (result) committed?.(result);
+    }),
     confirm: fields => run("confirm", () => post(`${base}/steps/${n}/confirm`, {fields})),
     skip: field => run("skip", () => post(`${base}/steps/${n}/skip`, {field, reason: ""})),
     accept: field => run("accept", () => post(`${base}/steps/${n}/accept`, {field})),
@@ -361,13 +388,14 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
       if (first) goToField(first.id);
       return;
     }
-    setConsent("stage");
+    if (n === 8) void askAgent();
+    else setConsent("stage");
   };
   const askAgent = async () => {
     setBusy("agent"); setAgent(null);
     try {
       const r = draftStage
-        ? await post(`${base}/steps/${n}/ai-draft`, {allow_external: true})
+        ? await post(`${base}/steps/${n}/ai-draft`, {allow_external: n !== 8})
         : await post(`${base}/steps/${n}/agent-ask`);
       setView(r.view); refreshOverview();
       setAgent({model: r.model, draft: draftStage, review: !draftStage && n !== 3 && n !== 5, ...r.result});
@@ -395,7 +423,7 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
     try {
       await post(`${base}/run`);
       for (const step of [4, 6, 7, 8]) {
-        const r = await post(`${base}/steps/${step}/ai-draft`, {allow_external: true});
+        const r = await post(`${base}/steps/${step}/ai-draft`, {allow_external: step !== 8});
         filled += (r.result?.applied || []).length;
         rejected += (r.result?.rejected || []).length;
         missing += (r.result?.remaining || []).length;
@@ -558,13 +586,13 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
           {s.state !== "new" && <button className="btn wide" type="button" disabled={!!busy} onClick={compute}><Icon name="refresh"/>Пересчитать этап</button>}
         </section>
         {s.state !== "new" && <section className="card ai-card">
-          <div className="todo-h"><Icon name="agent"/><h3>ChatGPT</h3></div>
+          <div className="todo-h"><Icon name="agent"/><h3>{n === 8 ? "Нормы из источника" : "ChatGPT"}</h3></div>
           <p>{n === 3 || n === 5 ? "Предложит станок или инструмент из кандидатов программы и объяснит выбор." : draftStage ? (n === 7 ? "Предложит содержание переходов и отметит, что нужно сверить. Список операций не меняется."
-            : n === 8 ? "Перенесёт время из выдержек по каждой операции. Программа считает итоги. Уже заполненные поля не изменятся."
+            : n === 8 ? "Перенесёт явно подписанные значения из выдержек без отправки в ИИ. Программа считает итоги. Уже заполненные поля не изменятся."
             : "Предложит значения с пояснениями. Уже заполненные поля не изменятся.")
             : "Проверит поля этапа и напишет замечания."} Решение остаётся за вами.</p>
           <button className="btn wide" type="button" disabled={!!busy || stale} onClick={requestStageAi}>
-            {busy === "agent" ? <span className="spin" aria-hidden="true"/> : <Icon name="agent"/>}{busy === "agent" ? "ChatGPT думает…" : stageAction.label}</button>
+            {busy === "agent" ? <span className="spin" aria-hidden="true"/> : <Icon name="agent"/>}{busy === "agent" ? n === 8 ? "Разбираю выдержки…" : "ChatGPT думает…" : stageAction.label}</button>
         </section>}
         {!stale && <StepQuestion key={base + ":" + n} base={base} n={n} disabled={!!busy}/>}
         {agent && <AgentResult res={agent} fields={view.fields} stage={n} onField={goToField} onClose={() => setAgent(null)}/>}

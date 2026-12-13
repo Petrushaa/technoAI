@@ -1,5 +1,6 @@
 "use client";
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
+import {createSaveQueue} from "./ws/save-queue.mjs";
 import Icon from "./ws/icons";
 import StepView from "./ws/step";
 import {StockView, MachinesView} from "./ws/plant";
@@ -42,6 +43,21 @@ function Brand() {
 const TITLES = {overview: "Обзор проекта", problems: "Вопросы по проекту", task: "Техническое задание", files: "Файлы проекта",
   machines: "Оборудование", stock: "Склад инструмента", norms: "Справочные таблицы", release: "Сводная Тшт и Тпз"};
 
+function UnsavedDialog({onCancel, onDiscard}) {
+  const box = useRef(null);
+  useEffect(() => { if (!box.current.open) box.current.showModal(); }, []);
+  const close = action => { box.current.close(); action(); };
+  return <dialog ref={box} className="card ai-consent" aria-labelledby="unsaved-title"
+    onCancel={e => { e.preventDefault(); close(onCancel); }}>
+    <h3 id="unsaved-title">Изменения не сохранены</h3>
+    <p>Останьтесь на этапе, чтобы повторить сохранение, или перейдите без этих изменений.</p>
+    <div className="line ai-consent-actions">
+      <button type="button" className="btn primary" autoFocus onClick={() => close(onCancel)}>Остаться</button>
+      <button type="button" className="btn" onClick={() => close(onDiscard)}>Перейти без сохранения</button>
+    </div>
+  </dialog>;
+}
+
 export default function Page() {
   const [pref, setPref] = useTheme();
   const [projects, setProjects] = useState([]);
@@ -57,6 +73,11 @@ export default function Page() {
   const [sideOpen, setSideOpen] = useState(false);
   const [ready, setReady] = useState(false);
   const dirty = useRef(new Set());
+  const saveQueue = useRef(null);
+  if (!saveQueue.current) saveQueue.current = createSaveQueue();
+  const [pendingNav, setPendingNav] = useState(null);
+  const transitionId = useRef(0);
+  const trackSave = useCallback(fn => saveQueue.current.add(fn), []);
   const [dirtyCount, setDirtyCount] = useState(0);
 
   const toast = useCallback((text, err = false) => {
@@ -95,11 +116,16 @@ export default function Page() {
   }, []);
 
   /** Переход между экранами. Несохранённые правки не теряем молча. */
-  const go = useCallback(v => {
-    if (dirty.current.size && !confirm("На экране есть несохранённые изменения. Перейти без сохранения?")) return false;
-    dirty.current.clear(); setDirtyCount(0);
-    setView(v); setSideOpen(false);
-    return true;
+  const go = useCallback(async (v, then) => {
+    const id = ++transitionId.current;
+    await saveQueue.current.idle();
+    if (id !== transitionId.current) return;
+    const commit = () => {
+      dirty.current.clear(); setDirtyCount(0);
+      setView(v); setSideOpen(false); then?.();
+    };
+    if (dirty.current.size) setPendingNav(() => commit);
+    else commit();
   }, []);
 
   const openProject = async id => {
@@ -109,12 +135,11 @@ export default function Page() {
     setOv(await get(`/api/ws/projects/${id}`));
     setView({type: "overview"});
   };
-  const leaveProject = () => {
-    if (!go(null)) return;
+  const leaveProject = () => go(null, () => {
     setOv(null); setPid(null); setProject(null);
     try { localStorage.removeItem(LAST); } catch {}
     get("/api/ws/projects").then(setProjects);
-  };
+  });
   const archiveProject = async id => {
     await post(`/api/ws/projects/${encodeURIComponent(id)}/archive`, {confirmed: true});
     setProjects(list => list.filter(p => p.id !== id));
@@ -144,7 +169,7 @@ export default function Page() {
     if (!o.parts.length) setView({type: "files"});
   };
 
-  const openStep = (part, n, field = null) => { setFocus(field); go({type: "step", part, n}); };
+  const openStep = (part, n, field = null) => go({type: "step", part, n}, () => setFocus(field));
   const openPart = p => openStep(p.id, (p.steps.find(x => x.state !== "confirmed") || p.steps[7]).n);
   const openSource = s => {
     if (s.shared_catalog) {
@@ -209,7 +234,7 @@ export default function Page() {
       case "overview": return <Overview ov={ov} running={running} onRunAll={runAll} onOpenPart={openPart} onOpenStep={openStep}
         onProblems={() => go({type: "problems"})} onGo={type => go({type})}/>;
       case "problems": return <ProblemsView ov={ov} onOpenStep={openStep} onTask={() => go({type: "task"})}/>;
-      case "step": return <StepView key={view.part} pid={pid} part={view.part} n={view.n} focus={focus} setDirty={setDirty} toast={toast}
+      case "step": return <StepView key={view.part} pid={pid} part={view.part} n={view.n} focus={focus} setDirty={setDirty} trackSave={trackSave} toast={toast}
         parts={ov.parts} onPart={openPart}
         onGo={(n, field) => n === "release" ? go({type: "release"}) : openStep(view.part, n, field)}
         onOpenSource={openSource} onEquipment={() => go({type: "machines"})}
@@ -271,7 +296,9 @@ export default function Page() {
         <button className="cmdk" type="button" onClick={() => setPalette(true)}><Icon name="search"/><span className="lbl">Найти шаг или раздел</span><kbd>Ctrl K</kbd></button>
         <ThemeSwitch pref={pref} setPref={setPref}/>
       </header>
-      <main className="view">{body()}</main>
+      <main className="view">{body()}
+        {pendingNav && <UnsavedDialog onCancel={() => setPendingNav(null)}
+          onDiscard={() => { setPendingNav(null); pendingNav(); }}/>}</main>
     </div>
 
     {palette && <Palette items={commands} onClose={() => setPalette(false)}/>}

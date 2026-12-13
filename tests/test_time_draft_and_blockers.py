@@ -38,35 +38,24 @@ def read_fields(client, base, n):
 
 
 def draft(client, base):
-    res = client.post(f"{base}/steps/8/ai-draft", json={"allow_external": True})
+    res = client.post(f"{base}/steps/8/ai-draft", json={"allow_external": False})
     assert res.status_code == 200, res.text
     return res.json()["result"]
 
 
 def test_time_draft_needs_same_operation_evidence_and_does_not_replace_manual_values(client, monkeypatch):
     _, base = setup(client)
-    calls = []
-
-    def ask(packet):
-        calls.append(packet)
-        return {"estimates": [
-            {"field": "blank:to", "value": 1.2, "basis": "То: 1,2 мин"},
-            {"field": "blank:tv", "value": 0.4, "basis": "Тв: 0,4 мин"},
-            {"field": "blank:a", "value": 5, "basis": "а: 5%"},
-            {"field": "blank:tpz", "value": 5, "basis": "Тпз: 9 мин"},
-            {"field": "control:to", "value": 1.2, "basis": "То: 1,2 мин"},
-        ], "remarks": []}, "mock-extract"
-
-    monkeypatch.setattr(openai_agent, "ask", ask)
+    def fail(_):
+        raise AssertionError("Source extraction must not call the external model")
+    monkeypatch.setattr(openai_agent, "ask", fail)
     first = draft(client, base)
-    assert not calls and not first["applied"]
+    assert not first["applied"]
     assert any(r["field"] == "blank:to" and r["source_field"] == "blank:norm_source" for r in first["remaining"])
-    put_value(client, base, 8, "blank:norm_source", "Карта 005, строка 1. То: 1,2 мин; Тв: 0,4 мин; а: 5%; Тпз: 9 мин.")
+    put_value(client, base, 8, "blank:norm_source", "Карта 005, строка 1. То: 1,2 мин; Тв: 0,4 мин; а: 5%; Тпз: 9 мин; Тпз: 5 мин.")
     put_value(client, base, 8, "blank:tv", .45)
     result = draft(client, base)
-    assert len(calls) == 1
     assert set(result["applied"]) == {"blank:to", "blank:a"}
-    assert len(result["rejected"]) == 3
+    assert result["from_sources"] and not result["rejected"]
     view = read_fields(client, base, 8)
     assert view["blank:to"]["value"] == 1.2 and view["blank:to"]["formula"] is None
     assert view["blank:to"]["ai_draft"]["basis"] == "То: 1,2 мин"
@@ -94,3 +83,14 @@ def test_calculated_rpm_not_confirmed_and_route_points_to_blockers(client):
     view = client.post(f"{base}/steps/6/confirm", json={}).json()
     actual = next(f for f in view["fields"] if f["id"] == "turn:n")
     assert actual["status"] == "confirmed" and actual["n_actual"] == 398
+
+
+def test_explicit_norm_reader_rejects_bad_units_and_conflicts():
+    from backend.ai_draft import norm_candidate
+    assert norm_candidate("blank:to", "Учебный замер. То: 1,2 мин.")["value"] == 1.2
+    assert norm_candidate("blank:to", "То: 1.2 мин; То: 1,2 мин.")["value"] == 1.2
+    assert norm_candidate("turn:a", "а: 5%")["value"] == 5
+    for text in ["То: 1,2 с", "То: 1,2 мин ± 0,1 мин", "То: 1,2 мин или 3 мин",
+                 "То: 1,2 мин; То: 2,1 мин", "То: 1,2 мин; То: 72 с",
+                 "Тв: 1,2 мин", "То: 1,2 мин/дет."]:
+        assert norm_candidate("blank:to", text) is None, text

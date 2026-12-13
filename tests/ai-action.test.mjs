@@ -4,7 +4,7 @@ import {aiAction} from "../web/app/ws/ai-action.mjs";
 
 test("draft actions describe what they do and explicitly ask before sending", () => {
   assert.equal(aiAction("part").label, "Предложить данные для детали");
-  assert.match(aiAction("part").effect, /не перезапишет/);
+  assert.match(aiAction("part").effect, /Ничего не подтверждается автоматически/);
   assert.match(aiAction(6).effect, /Фактические обороты вводит технолог/);
   assert.match(aiAction(7).effect, /не меняя маршрут/);
   assert.match(aiAction(8).effect, /Поля без источника останутся пустыми/);

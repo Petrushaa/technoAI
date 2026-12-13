@@ -1367,7 +1367,7 @@ class Workspace:
             remaining = [{"field": f["id"], "source_field": f'{f["op"]}:norm_source',
                           "why": ("Добавьте выдержку с этим показателем и его единицей"
                                   if f["op"] not in packet["data"]["norm_sources"]
-                                  else "В выдержке не найдено обоснованное значение для этого поля")}
+                                  else "В выдержке нет однозначной строки с названием показателя, числом и единицей")}
                          for f in rows.values() if ai_draft.eligible(n, f)]
             return {"applied": applied, "rejected": rejected, "remaining": remaining}
         return {"applied": applied, "rejected": rejected}

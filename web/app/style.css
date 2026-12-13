@@ -451,6 +451,11 @@ kbd{display:inline-flex;align-items:center;height:20px;padding:0 6px;border-radi
 .row-btn{display:flex;align-items:center;gap:12px;width:100%;padding:10px 8px;border:0;border-radius:10px;background:transparent;text-align:left;color:var(--tx)}
 .row-btn:hover{background:var(--raise)}
 .row-btn>svg.i{color:var(--mut)}
+.project-list-row{display:flex;align-items:center;gap:4px;min-width:0}
+.project-list-row .row-btn{flex:1;min-width:0}
+.project-delete{flex:none}
+.btn.project-delete:hover,.btn.project-delete:focus-visible{background:var(--neg-soft)}
+.confirm-box .btn.strong-danger{background:var(--neg);color:var(--bg)}
 .rt{flex:1;min-width:0;display:grid}
 .rt b{font-weight:500}
 .rt small{font-size:12px;color:var(--mut);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

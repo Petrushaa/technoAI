@@ -126,7 +126,8 @@ def test_task_params_read_from_uploaded_task(client):
 
 @needs_kit
 def test_adding_and_removing_drawings_changes_parts(client):
-    pid = client.post("/api/ws/projects", json={"name": "Пусто", "source": "upload"}).json()["project"]["id"]
+    created = client.post("/api/ws/projects", json={"name": "Пусто", "source": "upload"}).json()
+    pid = created["project"]["id"]
     ov = client.get(f"/api/ws/projects/{pid}").json()
     assert ov["parts"] == [] and ov["problems"][0]["field"] == "files"
 
@@ -142,7 +143,7 @@ def test_adding_and_removing_drawings_changes_parts(client):
 
     folder = workspace_api.ws().project_dir(pid)
     assert folder.is_dir()
-    client.delete(f"/api/ws/projects/{pid}")
+    assert client.delete(f"/api/ws/projects/{pid}", headers={"X-Project-Delete-Key": created["delete_key"]}).status_code == 200
     assert not folder.exists()
 
 

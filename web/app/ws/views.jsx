@@ -44,10 +44,12 @@ const FORMATS = [
   {t: "Техническое задание", ext: "DOCX", ok: "Тип производства, коэффициент загрузки и исполнение чертежа."},
 ];
 
-export function StartView({projects, onCreate, onCreateFromFiles, onOpen, toast}) {
+export function StartView({projects, onCreate, onCreateFromFiles, onOpen, onDelete, canDelete, toast}) {
   const [name, setName] = useState("Новый заказ");
   const [files, setFiles] = useState([]);
   const [kit, setKit] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [adminKey, setAdminKey] = useState("");
   const [busy, setBusy] = useState(false);
   useEffect(() => { get("/api/project").then(setKit).catch(() => setKit({files: []})); }, []);
   const kitDrawings = (kit?.files || []).filter(f => f.role === "Чертёж").length;
@@ -98,11 +100,26 @@ export function StartView({projects, onCreate, onCreateFromFiles, onOpen, toast}
 
     {projects.length > 0 && <section className="card plist-card">
       <h3>Мои проекты <span className="count">{projects.length}</span></h3>
-      <div className="rows">{projects.map(p => <button className="row-btn" type="button" key={p.id} onClick={() => onOpen(p.id)}>
-        <span className="tile"><Icon name="box"/></span>
-        <span className="rt"><b>{p.name}</b><small>изменён {new Date(p.updated).toLocaleString("ru", {dateStyle: "long", timeStyle: "short"})}</small></span>
-        <Icon name="chev"/></button>)}</div>
+      <div className="rows">{projects.map(p => <div className="project-list-row" key={p.id}>
+        <button className="row-btn" type="button" disabled={busy} onClick={() => onOpen(p.id)}>
+          <span className="tile"><Icon name="box"/></span>
+          <span className="rt"><b>{p.name}</b><small>изменён {new Date(p.updated).toLocaleString("ru", {dateStyle: "long", timeStyle: "short"})}</small></span>
+          <Icon name="chev"/>
+        </button>
+        <button className="btn icon ghost danger project-delete" type="button" disabled={busy}
+          aria-label={`Удалить проект «${p.name}»`} title="Удалить проект" onClick={() => { setAdminKey(""); setDeleteTarget(p); }}>
+          <Icon name="trash"/>
+        </button>
+      </div>)}</div>
     </section>}
+    {deleteTarget && <Confirm danger yes="Удалить проект" disabled={!canDelete(deleteTarget.id) && !adminKey}
+      text={`Точно удалить проект «${deleteTarget.name}»? Его файлы и расчёты будут удалены без возможности восстановления.`}
+      onClose={() => { setDeleteTarget(null); setAdminKey(""); }} onYes={() => run(() => onDelete(deleteTarget.id, adminKey))}>
+      {!canDelete(deleteTarget.id) && <label>Для проекта, созданного в другом браузере или раньше, нужен ключ администратора.
+        <input className="inp" type="password" autoComplete="off" maxLength={200} aria-label="Ключ администратора"
+          value={adminKey} onChange={e => setAdminKey(e.target.value)}/>
+      </label>}
+    </Confirm>}
   </div>;
 }
 

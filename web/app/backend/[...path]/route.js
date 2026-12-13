@@ -32,6 +32,10 @@ async function proxy(request,{params}){
     return Response.json({detail:"Запрос с другого сайта отклонён. Если сайт открыт по своему адресу, добавьте его в TECHNOAI_ALLOWED_ORIGINS."},{status:403});
   const headers=new Headers();
   for(const key of send)if(request.headers.has(key)) headers.set(key,request.headers.get(key));
+  // The delete credential is forwarded exclusively to the project-delete route.
+  if(request.method==="DELETE"&&path[0]==="ws"&&path[1]==="projects"&&path.length===3&&
+     request.headers.has("x-project-delete-key"))
+    headers.set("x-project-delete-key",request.headers.get("x-project-delete-key"));
   // Загрузка нескольких файлов проекта — общий лимит больше, чем у одного PDF.
   const many=path[0]==="ws"&&path[1]==="projects"&&(path[2]==="upload"||(path.length===4&&path[3]==="files"));
   const limit=many?multi:single;

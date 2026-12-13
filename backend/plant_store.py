@@ -8,11 +8,18 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
+import os
+from tempfile import NamedTemporaryFile
 import re
 import sqlite3
 from uuid import uuid4
 
-from .plant_parse import parse_equipment, KIND_LABEL
+from .plant_parse import parse_equipment, KIND_LABEL, CURATED_CNC_SHA256
+
+SHARED_MACHINE_NAME = "Оборудование предприятия.pdf"
+SHARED_MACHINE_SOURCE = "Общий каталог оборудования (копия для проекта)"
+SHARED_PUBLISHED_SOURCE = "Общий PDF-каталог · " + SHARED_MACHINE_NAME
+SHARED_PROJECT_SOURCE = "Копия общего PDF-каталога"
 
 MACHINE_FIELDS = ("section", "table", "group", "name", "model", "quantity", "cnc", "kind", "available", "note",
                   "max_diameter_mm", "max_length_mm", "table_mm", "max_part_mm", "max_mass_kg", "range")
@@ -104,13 +111,16 @@ class PlantStore:
         data = self.bundle_loader()
         if kind == "machine":
             from . import sources
+            if self.has_shared_equipment():
+                return self._shared_rows(), SHARED_PUBLISHED_SOURCE
             name = next((f["name"] for f in data["files"] if f.get("role") == "Каталог оборудования"), None)
             if not name:
                 if self.machine_fallback is not None:
                     shared = self.machine_fallback.all("machine")
                     if shared:
                         return [{k: v for k, v in row.items() if k not in ("edited", "added", "was")}
-                                for row in shared], "Общий каталог оборудования (копия для проекта)"
+                                for row in shared], (SHARED_PROJECT_SOURCE if self.machine_fallback.has_shared_equipment()
+                                                     else SHARED_MACHINE_SOURCE)
                 return [], None
             rows = parse_equipment((self.folder or sources.FOLDER) / name)
             return rows, name
@@ -118,6 +128,43 @@ class PlantStore:
         if not stock or not stock.get("file"):
             return [], None
         return self._stock_rows(stock["file"], stock.get("date"), stock["rows"])
+
+    def has_shared_equipment(self):
+        return self.equipment_file is not None and self.equipment_file.is_file()
+
+    def _shared_rows(self):
+        return [{**row, "source": {**(row.get("source") or {}), "shared_catalog": True}}
+                for row in parse_equipment(self.equipment_file)]
+
+    def _merge_machines(self, con, rows, source):
+        index = con.execute("SELECT COALESCE(MAX(pos),0)+1 FROM plant_item WHERE kind='machine'").fetchone()[0]
+        con.executemany("INSERT OR IGNORE INTO plant_item(kind,key,content,origin,pos) VALUES('machine',?,?,?,?)",
+                        [(r["key"], json.dumps(r, ensure_ascii=False), json.dumps(r, ensure_ascii=False), index+i)
+                         for i, r in enumerate(rows)])
+        con.execute("INSERT OR REPLACE INTO plant_meta VALUES('machine',?,?)", (now(), source))
+
+    def publish_shared_equipment(self, content):
+        if self.equipment_file is None:
+            raise ValueError("Общий каталог не настроен.")
+        if sha256(content).hexdigest() != CURATED_CNC_SHA256:
+            raise ValueError("В общий доступ можно опубликовать только согласованную версию каталога.")
+        target = self.equipment_file
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not self.has_shared_equipment():
+            with NamedTemporaryFile(dir=target.parent, delete=False) as out:
+                temp = target.parent / os.path.basename(out.name)
+                out.write(content)
+            try:
+                os.replace(temp, target)
+            finally:
+                temp.unlink(missing_ok=True)
+        with self.db() as con:
+            con.execute("BEGIN IMMEDIATE")
+            meta = con.execute("SELECT source FROM plant_meta WHERE kind='machine'").fetchone()
+            if meta is None or meta["source"] != SHARED_PUBLISHED_SOURCE or not con.execute(
+                    "SELECT 1 FROM plant_item WHERE kind='machine' LIMIT 1").fetchone():
+                self._merge_machines(con, self._shared_rows(), SHARED_PUBLISHED_SOURCE)
+        return {"source": SHARED_MACHINE_NAME, "total": len(self.all("machine"))}
 
     @staticmethod
     def _stock_rows(file, date, entries):
@@ -162,6 +209,11 @@ class PlantStore:
         with self.db() as con:
             meta = con.execute("SELECT source FROM plant_meta WHERE kind=?", (kind,)).fetchone()
             if meta is not None:
+                if kind == "machine" and meta["source"] in (None, SHARED_MACHINE_SOURCE) and self.machine_fallback is not None \
+                        and self.machine_fallback.has_shared_equipment():
+                    rows, source = self._seed_rows(kind)
+                    self._merge_machines(con, rows, source)
+                    return
                 if kind != "machine" or meta["source"] is not None or self.machine_fallback is None:
                     return
                 if con.execute("SELECT 1 FROM plant_item WHERE kind=? LIMIT 1", (kind,)).fetchone() or \

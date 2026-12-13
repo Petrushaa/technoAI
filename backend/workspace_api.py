@@ -1,7 +1,9 @@
 import json
+import os
+from secrets import compare_digest
 from hashlib import sha256
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
@@ -89,7 +91,7 @@ def projects():
 @router.post("/api/ws/projects")
 def create(body: NewProject):
     pid = ws().create(body.name, body.source)
-    return ws().overview(pid)
+    return {**ws().overview(pid), "delete_key": ws().issue_delete_key(pid)}
 
 
 MAX_FILES = 40
@@ -111,7 +113,8 @@ def create_from_files(name: str = Form(default="Заказ", max_length=120), fi
     items = read_uploads(files)
     pid = ws().create(name, "upload")
     result = ws().add_files(pid, items)
-    return {"upload": {k: result[k] for k in ("saved", "refused")}, **ws().overview(pid)}
+    return {"upload": {k: result[k] for k in ("saved", "refused")},
+            **ws().overview(pid), "delete_key": ws().issue_delete_key(pid)}
 
 
 @router.get("/api/ws/projects/{pid}/files")
@@ -143,15 +146,40 @@ def open_file(pid: str, file_id: str):
                         content_disposition_type="inline" if kind == "application/pdf" else "attachment")
 
 
+@router.post("/api/ws/projects/{pid}/files/{file_id}/share-equipment")
+def publish_approved_equipment(pid: str, file_id: str):
+    """Only the fixed catalog approved for all projects may be published."""
+    from . import plant_api
+    def go():
+        details = next((f for f in ws().files(pid)["files"] if f["id"] == file_id), None)
+        if not details or details["role"] != "Каталог оборудования":
+            raise ValueError("Нужен файл из категории «Каталог оборудования».")
+        path = ws().file_path(pid, file_id)
+        if not path.is_file():
+            raise KeyError(file_id)
+        if plant_api.STORE is None:
+            raise HTTPException(503, "Справочник оборудования не запущен.")
+        return plant_api.STORE.publish_shared_equipment(path.read_bytes())
+    return guard(go)
+
+
 @router.get("/api/ws/projects/{pid}")
 def overview(pid: str):
     return guard(lambda: ws().overview(pid))
 
 
 @router.delete("/api/ws/projects/{pid}")
-def delete(pid: str):
-    ws().delete_project(pid)
-    return {"ok": True}
+def delete(pid: str, x_project_delete_key: str = Header(default="", max_length=200)):
+    admin = os.getenv("TECHNOAI_PROJECT_DELETE_KEY", "")
+    supplied = x_project_delete_key
+    is_admin = len(admin) >= 24 and compare_digest(admin.encode(), supplied.encode())
+    if not is_admin and not ws().can_delete(pid, supplied):
+        raise HTTPException(403, "Этот проект можно удалить из браузера, где он создан, или с ключом администратора.")
+    def go():
+        ws().project_row(pid)
+        ws().delete_project(pid)
+        return {"ok": True}
+    return guard(go)
 
 
 @router.patch("/api/ws/projects/{pid}")

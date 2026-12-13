@@ -11,6 +11,7 @@ from pathlib import Path
 import shutil
 from datetime import datetime, timezone
 from hashlib import sha256
+from secrets import compare_digest, token_urlsafe
 import json
 import math
 import re
@@ -284,6 +285,7 @@ class Workspace:
                     params TEXT NOT NULL, updated TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS ws_part (project TEXT NOT NULL, part TEXT NOT NULL, content TEXT NOT NULL,
                     PRIMARY KEY(project, part));
+                CREATE TABLE IF NOT EXISTS ws_project_delete (project TEXT PRIMARY KEY, digest TEXT NOT NULL);
             """)
             yield con
             con.commit()
@@ -348,8 +350,22 @@ class Workspace:
                     self.compute(pid, part, 8, st)
         return params
 
+    def issue_delete_key(self, pid):
+        key = token_urlsafe(32)
+        with self.db() as con:
+            con.execute("INSERT INTO ws_project_delete VALUES (?,?)", (pid, sha256(key.encode()).hexdigest()))
+        return key
+
+    def can_delete(self, pid, key):
+        if not isinstance(key, str) or not 1 <= len(key) <= 200:
+            return False
+        with self.db() as con:
+            row = con.execute("SELECT digest FROM ws_project_delete WHERE project=?", (pid,)).fetchone()
+        return row is not None and compare_digest(row["digest"], sha256(key.encode()).hexdigest())
+
     def delete_project(self, pid):
         with self.db() as con:
+            con.execute("DELETE FROM ws_project_delete WHERE project=?", (pid,))
             con.execute("DELETE FROM ws_project WHERE id=?", (pid,))
             con.execute("DELETE FROM ws_part WHERE project=?", (pid,))
         self._plants.pop(pid, None)
@@ -436,6 +452,8 @@ class Workspace:
                     f = {**f, "status": "confirmed"}
                 merged[f["id"]] = {**f, "auto_value": f["value"]}
         step["fields"] = merged
+        if n == 3:
+            _, step["equipment_sig"] = self.equipment_state()
         step["order"] = [f["id"] for f in fresh]
         step["computed_at"] = now()
         step["updated_at"] = step["computed_at"]
@@ -528,6 +546,10 @@ class Workspace:
         return out
 
     # Шаг 3 — оборудование
+    def equipment_state(self):
+        rows = self.plant.all("machine")
+        return len(rows), sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
+
     def machine_candidates(self, op_id, ptype, facts, blank_d=None, blank_l=None):
         kinds, prefer = OP_MACHINES.get((op_id, ptype), ((), ()))
         if not kinds:
@@ -554,8 +576,14 @@ class Workspace:
                 if kw in text:
                     score += 10 - i
             score += 2 if m.get("kind") == kinds[0] else 0
-            if ptype == "shaft" and m.get("cnc") and op_id in ("turn", "thread"):
-                score -= 1
+            if ptype == "shaft" and op_id in ("turn", "thread"):
+                if m.get("cnc"):
+                    score -= 1
+                # A vertical turning envelope is not evidence that a shaft can be mounted for lengthwise turning.
+                if re.search(r"карусел|токарн\w*\s+вертикальн", text):
+                    score -= 24
+                elif "горизонтальн" in text:
+                    score += 12
             env_known = any(m.get(k) for k in ("max_diameter_mm", "max_length_mm", "max_part_mm", "table_mm", "range"))
             out.append({"key": m["key"], "label": f'{m.get("model")} — {m.get("name")}', "model": m.get("model"),
                         "name": m.get("name"), "section": m.get("section"), "quantity": m.get("quantity"),
@@ -1067,7 +1095,10 @@ class Workspace:
             if mine and ks["state"] != "new":
                 ks = {"state": "recheck", "label": "Требует повторной сверки", "questions": len(mine), "why": mine[0]["text"]}
             part_steps.append({"n": k, "key": key, "title": title, **ks})
-        return {"part": {"id": part, "title": part_title(d), "file": d["name"], "type": ptype, "facts": facts},
+        equipment_count, signature = self.equipment_state() if n == 3 else (None, None)
+        return {"equipment_count": equipment_count,
+                "equipment_stale": n == 3 and signature != (s or {}).get("equipment_sig"),
+                "part": {"id": part, "title": part_title(d), "file": d["name"], "type": ptype, "facts": facts},
                 "part_steps": part_steps,
                 "step": {"n": n, "title": STEP_TITLE[n], **status,
                          "computed_at": s and s.get("computed_at"), "confirmed_at": s and s.get("confirmed_at")},

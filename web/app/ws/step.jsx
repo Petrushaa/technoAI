@@ -253,14 +253,23 @@ export function Stepper({steps, n, onGo, label = "Этапы детали"}) {
   </ol>;
 }
 
-export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOpenSource, refreshOverview, setDirty, toast}) {
+export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOpenSource, onEquipment, onCatalogFiles, refreshOverview, setDirty, toast}) {
   const base = `/api/ws/projects/${pid}/parts/${part}`;
   const [view, setView] = useState(null);
   const [busy, setBusy] = useState("");
   const [agent, setAgent] = useState(false);
   const [err, setErr] = useState("");
   const draftStage = [4, 6, 7, 8].includes(n);
-  const load = () => get(`${base}/steps/${n}`).then(v => { setView(v); setErr(""); }).catch(e => setErr(e.message));
+  const load = async () => {
+    try {
+      let v = await get(`${base}/steps/${n}`);
+      if (n === 3 && v.equipment_stale && v.equipment_count > 0) {
+        v = await post(`${base}/steps/3/compute`);
+        refreshOverview();
+      }
+      setView(v); setErr("");
+    } catch (e) { setErr(e.message); }
+  };
   useEffect(() => { setAgent(false); load(); }, [pid, part, n]);
 
   const run = async (label, fn) => {
@@ -430,6 +439,11 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
         <section className={"card todo " + s.state}>
           <div className="todo-h"><span className="code acc">{n}</span><h3>{STEP_NAMES[n - 1]}</h3></div>
           <Status s={s}/>
+          {n === 3 && <div>
+            {view.equipment_count === 0 && <p className="reason">В проекте нет станков. Добавьте PDF каталога или внесите оборудование вручную.</p>}
+            <button type="button" className="btn wide" onClick={onCatalogFiles}><Icon name="up"/>Загрузить каталог оборудования</button>
+            <button type="button" className="btn wide" onClick={onEquipment}><Icon name="machine"/>Открыть оборудование</button>
+          </div>}
           <p>{what}</p>
           {s.state !== "new" && s.state !== "confirmed" && <ul className="tally">
             {empty > 0 && <li className="q"><b>{empty}</b> пустых обязательных полей</li>}

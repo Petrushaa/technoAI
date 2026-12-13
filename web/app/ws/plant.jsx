@@ -1,7 +1,7 @@
 "use client";
 import {useEffect, useRef, useState} from "react";
 import Icon from "./icons";
-import {get, post, patch, del, fmt, upload} from "../api.mjs";
+import {API, get, post, patch, del, fmt, upload} from "../api.mjs";
 
 function useDebounced(value, ms = 180) {
   const [v, setV] = useState(value);
@@ -31,12 +31,14 @@ function Qty({item, path, onDone, toast, integer}) {
   </span>;
 }
 
-export function Confirm({text, yes, onYes, onClose}) {
-  return <div className="veil" role="dialog" aria-modal="true" onClick={onClose}>
+export function Confirm({text, yes, onYes, onClose, danger = false, disabled = false, children}) {
+  return <div className="veil" role={danger ? "alertdialog" : "dialog"} aria-label={danger ? "Подтвердите удаление" : undefined}
+    aria-modal="true" onClick={onClose} onKeyDown={e => { if (e.key === "Escape") onClose(); }}>
     <div className="confirm-box" onClick={e => e.stopPropagation()}>
       <p>{text}</p>
+      {children}
       <div className="row"><button className="btn" type="button" onClick={onClose} autoFocus>Отмена</button>
-        <button className="btn primary" type="button" onClick={() => { onYes(); onClose(); }}>{yes}</button></div>
+        <button className={"btn primary" + (danger ? " strong-danger" : "")} type="button" disabled={disabled} onClick={() => { onYes(); onClose(); }}>{yes}</button></div>
     </div>
   </div>;
 }
@@ -231,6 +233,8 @@ export function MachinesView({toast, onChanged, onOpenSource}) {
       <button className="btn" type="button" onClick={undo}><Icon name="undo"/>Отменить последнее</button>
       <button className="btn" type="button" onClick={() => setAsk({text: "Вернуть весь справочник оборудования как в файле? Все правки будут отменены.", yes: "Вернуть как в файле",
         go: async () => { await post("/api/plant/machines/reset"); toast("Справочник возвращён к файлу."); changed(); }})}>Вернуть всё как в файле</button>
+        {data?.shared_catalog && <a className="btn" href={API + "/plant/shared-equipment.pdf"} target="_blank" rel="noreferrer">
+          <Icon name="pdf"/>Общий каталог PDF</a>}
       <button className="btn primary" type="button" onClick={() => setEdit({})}><Icon name="plus"/>Добавить станок</button>
     </div>
     <div className="toolbar">

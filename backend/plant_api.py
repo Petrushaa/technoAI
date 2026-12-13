@@ -4,6 +4,7 @@ from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from .plant_store import (PlantStore, filter_machines, filter_stock, KIND_LABEL, TOOL_KIND_LABEL)
@@ -71,6 +72,14 @@ def _page(items, offset, limit):
     return items[offset:offset + limit]
 
 
+@router.get("/api/plant/shared-equipment.pdf")
+def shared_equipment_pdf():
+    if STORE is None or not STORE.has_shared_equipment():
+        raise HTTPException(404, "Общий каталог пока не загружен.")
+    return FileResponse(STORE.equipment_file, media_type="application/pdf",
+                        filename=STORE.equipment_file.name, content_disposition_type="inline")
+
+
 @router.get("/api/plant/machines")
 def machines(q: str = "", section: str = "", kind: str = "", cnc: bool | None = None, working: bool | None = None,
              diameter: float | None = None, length: float | None = None, offset: int = 0, limit: int = 400):
@@ -80,7 +89,8 @@ def machines(q: str = "", section: str = "", kind: str = "", cnc: bool | None = 
                             diameter=diameter, length=length)
     return {"total": len(items), "found": len(found), "items": _page(found, max(0, offset), min(limit, 1000)),
             "sections": sorted({m["section"] for m in items if m.get("section")}),
-            "kinds": KIND_LABEL, "meta": s.meta("machine")}
+            "kinds": KIND_LABEL, "meta": s.meta("machine"),
+            "shared_catalog": bool(STORE and STORE.has_shared_equipment())}
 
 
 @router.get("/api/plant/stock")

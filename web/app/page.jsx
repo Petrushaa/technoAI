@@ -4,10 +4,13 @@ import Icon from "./ws/icons";
 import StepView from "./ws/step";
 import {StockView, MachinesView} from "./ws/plant";
 import {StartView, Overview, TaskView, ReleaseView, NormsView, DrawingView, Palette, FilesView, ProblemsView} from "./ws/views";
-import {get, post, upload, setProject} from "./api.mjs";
+import {get, post, req, upload, setProject} from "./api.mjs";
 
 const LAST = "technoai-project";
 const THEME = "technoai-theme";
+const DELETE_KEY = id => "technoai-delete:" + id;
+const getDeleteKey = id => { try { return localStorage.getItem(DELETE_KEY(id)); } catch { return null; } };
+const saveDeleteKey = o => { try { if (o.delete_key) localStorage.setItem(DELETE_KEY(o.project.id), o.delete_key); } catch {} };
 
 function useTheme() {
   const [pref, setPref] = useState("system");
@@ -113,14 +116,27 @@ export default function Page() {
     try { localStorage.removeItem(LAST); } catch {}
     get("/api/ws/projects").then(setProjects);
   };
+  const deleteProject = async (id, adminKey) => {
+    const key = adminKey || getDeleteKey(id);
+    if (!key) throw new Error("Для этого проекта нужен ключ администратора.");
+    await req(`/api/ws/projects/${encodeURIComponent(id)}`, {method: "DELETE", headers: {"X-Project-Delete-Key": key}});
+    setProjects(list => list.filter(p => p.id !== id));
+    try {
+      localStorage.removeItem(DELETE_KEY(id));
+      if (localStorage.getItem(LAST) === id) localStorage.removeItem(LAST);
+    } catch {}
+    toast("Проект удалён.");
+  };
   const createProject = async name => {
     const o = await post("/api/ws/projects", {name});
+    saveDeleteKey(o);
     setProjects(await get("/api/ws/projects"));
     await openProject(o.project.id);
     toast("Проект создан. Нажмите «Посчитать все детали».");
   };
   const createFromFiles = async (name, files) => {
     const o = await upload("/api/ws/projects/upload", files, {name});
+    saveDeleteKey(o);
     setProjects(await get("/api/ws/projects"));
     await openProject(o.project.id);
     const refused = o.upload.refused.map(x => `${x.name}: ${x.why}`).join(" ");
@@ -132,6 +148,10 @@ export default function Page() {
   const openStep = (part, n, field = null) => { setFocus(field); go({type: "step", part, n}); };
   const openPart = p => openStep(p.id, (p.steps.find(x => x.state !== "confirmed") || p.steps[7]).n);
   const openSource = s => {
+    if (s.shared_catalog) {
+      window.open("/backend/plant/shared-equipment.pdf#page=" + (Number(s.page) || 1), "_blank", "noopener");
+      return;
+    }
     const f = ov?.files.find(x => x.name === s.file);
     const id = s.file_id || f?.id;
     if (!id) { toast("Файл источника не найден в проекте.", true); return; }
@@ -175,7 +195,7 @@ export default function Page() {
   if (!ready) return null;
   if (!ov) return <div className="start-shell">
     <header className="start-top"><Brand/><span className="spacer"/><ThemeSwitch pref={pref} setPref={setPref}/></header>
-    <StartView projects={projects} onCreate={createProject} onCreateFromFiles={createFromFiles} onOpen={openProject} toast={toast}/>
+    <StartView projects={projects} onCreate={createProject} onCreateFromFiles={createFromFiles} onOpen={openProject} onDelete={deleteProject} canDelete={id => !!getDeleteKey(id)} toast={toast}/>
     {toastMsg && <div className={"toast" + (toastMsg.err ? " err" : "")} role="status">{toastMsg.text}</div>}
   </div>;
 
@@ -193,7 +213,8 @@ export default function Page() {
       case "step": return <StepView key={view.part} pid={pid} part={view.part} n={view.n} focus={focus} setDirty={setDirty} toast={toast}
         parts={ov.parts} onPart={openPart}
         onGo={n => n === "release" ? go({type: "release"}) : openStep(view.part, n)}
-        onOpenSource={openSource} refreshOverview={() => refresh()}/>;
+        onOpenSource={openSource} onEquipment={() => go({type: "machines"})}
+        onCatalogFiles={() => go({type: "files"})} refreshOverview={() => refresh()}/>;
       case "stock": return <StockView toast={toast} onChanged={() => refresh()}/>;
       case "machines": return <MachinesView toast={toast} onChanged={() => refresh()} onOpenSource={openSource}/>;
       case "task": return <TaskView ov={ov} toast={toast} onChanged={() => refresh()}/>;

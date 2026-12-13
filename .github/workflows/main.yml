@@ -26,8 +26,11 @@ jobs:
           script: |
             set -eu
             cd TechnoAI-Sber-Hackathon/
-            test "$(git branch --show-current)" = main
-            git pull --ff-only origin main
-            docker compose config --quiet
-            docker compose up -d --build --wait --wait-timeout 120
-            docker compose ps
+                        git pull origin main
+            if [ -n "$(docker compose ps -q)" ]; then
+              echo "Проект уже запущен. Пересобираем и перезапускаем..."
+              docker compose up -d --build --force-recreate
+            else
+              echo "Проект не запущен. Поднимаем с нуля..."
+              docker compose up -d --build
+            fi

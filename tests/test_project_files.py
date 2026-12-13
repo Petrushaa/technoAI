@@ -202,3 +202,28 @@ def test_public_origin_denied_by_default(client, monkeypatch):
 def test_invalid_public_origin_config(value):
     with pytest.raises(ValueError, match=main.ORIGIN_ENV):
         main.parse_allowed_origins(value)
+
+
+def test_unrecognized_drawing_material_does_not_break_autopass(client):
+    pdf = BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(width=100, height=100)
+    writer.write(pdf)
+    response = client.post("/api/ws/projects/upload", data={"name": "Учебная деталь без материала"},
+                           files={"files": ("Вал QA.pdf", pdf.getvalue(), "application/pdf")})
+    assert response.status_code == 200
+    project = response.json()
+    root = "/api/ws/projects/" + project["project"]["id"]
+    part = project["parts"][0]["id"]
+    r = client.post(f"{root}/parts/{part}/steps/1/compute")
+    assert r.status_code == 200
+    fs = {f["id"]: f for f in r.json()["fields"]}
+    assert fs["material"]["value"] is None
+    assert fs["blank_type"]["value"] is None
+    assert fs["blank_type"]["reason"]
+    r = client.post(root + "/run")
+    assert r.status_code == 200
+    body = r.json()
+    assert len(body["parts"][0]["steps"]) == 8
+    assert all(s["state"] != "new" for s in body["parts"][0]["steps"])
+    assert body["stats"]["confirmed_ops"] == 0

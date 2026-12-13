@@ -562,3 +562,7 @@ a.btn{text-decoration:none}
 .question-check input{flex:none;margin-top:3px;accent-color:var(--acc)}
 .stage-question-result{margin-top:8px;border-top:1px solid var(--hl2);padding-top:8px;overflow-wrap:anywhere;white-space:pre-wrap}
 .stage-question-result p{margin-top:6px;white-space:pre-wrap}
+
+.ai-consent { width: min(460px, calc(100vw - 32px)); padding: 22px; color: inherit; }
+.ai-consent::backdrop { background: rgb(10 17 25 / 58%); }
+.ai-consent-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 16px; }

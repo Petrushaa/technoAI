@@ -1,6 +1,7 @@
 "use client";
 import {useEffect, useRef, useState} from "react";
 import {reviewTarget, focusReviewField} from "./review-links.mjs";
+import {aiAction} from "./ai-action.mjs";
 import StepQuestion from "./step-question";
 import Icon, {Status} from "./icons";
 import {get, post, put, STEP_VERB, STEP_HINT, STATUS_WORD, fmt} from "../api.mjs";
@@ -8,6 +9,22 @@ import {get, post, put, STEP_VERB, STEP_HINT, STATUS_WORD, fmt} from "../api.mjs
 const STEP_NAMES = ["Заготовка", "Предварительный маршрут", "Оборудование", "Припуски", "Инструмент", "Режимы резания",
   "Окончательный маршрут", "Норма времени"];
 const READONLY = /:(tsht|tshtk|line)$/;
+
+function AiConsent({action, onCancel, onRun}) {
+  const box = useRef(null);
+  useEffect(() => { if (!box.current.open) box.current.showModal(); }, []);
+  const finish = action => { box.current.close(); action(); };
+  return <dialog ref={box} className="card ai-consent" aria-labelledby="ai-consent-title"
+    onCancel={e => { e.preventDefault(); finish(onCancel); }}>
+    <h3 id="ai-consent-title">{action.label}</h3>
+    <p>{action.effect}</p>
+    <p className="reason">{action.sharing}</p>
+    <div className="line ai-consent-actions">
+      <button type="button" className="btn" autoFocus onClick={() => finish(onCancel)}>Отмена</button>
+      <button type="button" className="btn primary" onClick={() => finish(onRun)}>{action.confirm}</button>
+    </div>
+  </dialog>;
+}
 
 function Source({s, onOpen}) {
   if (!s || !(s.file || s.section)) return null;
@@ -300,10 +317,13 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
   const [view, setView] = useState(null);
   const [busy, setBusy] = useState("");
   const [agent, setAgent] = useState(false);
+  const [consent, setConsent] = useState(null);
   const reviewRoot = useRef(null);
   const [visionConsent, setVisionConsent] = useState(false);
   const [err, setErr] = useState("");
   const draftStage = [4, 6, 7, 8].includes(n);
+  const stageAction = aiAction(n);
+  const partAction = aiAction("part");
   const load = async () => {
     try {
       let v = await get(`${base}/steps/${n}`);
@@ -314,7 +334,7 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
       setView(v); setErr("");
     } catch (e) { setErr(e.message); }
   };
-  useEffect(() => { setAgent(false); setVisionConsent(false); load(); }, [pid, part, n]);
+  useEffect(() => { setAgent(false); setConsent(null); setVisionConsent(false); load(); }, [pid, part, n]);
 
   const run = async (label, fn) => {
     setBusy(label);
@@ -334,14 +354,16 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
 
   const s = view.step;
   const compute = () => run("compute", () => post(`${base}/steps/${n}/compute`));
-  const askAgent = async () => {
+  const requestStageAi = () => {
     if (n === 8 && !view.fields.some(f => f.context_only && f.value)) {
       const first = view.fields.find(f => f.context_only);
       toast("Добавьте выдержку из техкарты, норматива или замера в строку «Источник нормы времени».");
       if (first) goToField(first.id);
       return;
     }
-    if (!window.confirm("Передать данные этого этапа в настроенный ИИ-сервис? Продолжайте только если имеете право делиться этими данными.")) return;
+    setConsent("stage");
+  };
+  const askAgent = async () => {
     setBusy("agent"); setAgent(null);
     try {
       const r = draftStage
@@ -367,18 +389,18 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
     finally { setBusy(""); }
   };
   const preparePart = async () => {
-    if (!window.confirm("Передать данные этапов в ИИ-сервис? Подтверждённое не изменится. Продолжайте только если имеете право делиться данными этой детали.")) return;
-    let filled = 0, rejected = 0;
+    let filled = 0, rejected = 0, missing = 0;
     setAgent(null);
     setBusy("draft-part");
     try {
       await post(`${base}/run`);
-      for (const step of [4, 6, 8, 7]) {
+      for (const step of [4, 6, 7, 8]) {
         const r = await post(`${base}/steps/${step}/ai-draft`, {allow_external: true});
         filled += (r.result?.applied || []).length;
         rejected += (r.result?.rejected || []).length;
+        missing += (r.result?.remaining || []).length;
       }
-      toast(`Черновик готов. Заполнено полей: ${filled}. Отклонено оценок: ${rejected}. Нужна сверка.`);
+      toast(`Предложения готовы: заполнено полей — ${filled}. Нужен источник времени: ${missing}. Не применено оценок: ${rejected}.`);
     } catch (e) {
       toast(`Черновик не завершён. Уже сохранено полей: ${filled}. ${e.message}`, true);
     } finally {
@@ -391,8 +413,6 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
     .filter(f => "n_actual" in f && f.n_actual == null)
     .map(f => ({op: f.op, step: 6, field: f.id, text: "Укажите фактические обороты"}))
     : n === 7 ? view.fields.flatMap(f => (f.blocker_targets || []).map(x => ({...x, op: f.op}))) : [];
-  const draftCopy = n === 7 ? "Предложить описание переходов"
-    : n === 8 ? "Заполнить время по источникам" : "Предложить значения для пустых полей";
   let primary = null;
   if (s.state === "new") primary = {label: STEP_VERB[n], do: compute, icon: "play"};
   else if (s.state === "recheck") primary = {label: "Пересчитать и сверить заново", do: compute, icon: "refresh"};
@@ -402,7 +422,7 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
     : s.state === "questions" ? `Заполните пустые обязательные поля (${s.questions}) или отметьте «Оставить пустым». Подтверждение отметит только значения, готовые к сверке.`
     : s.state === "computed" ? "Проверьте значения в центре. Кнопка подтвердит только поля без блокировок."
     : s.state === "recheck" ? (s.why || "Данные изменились после сверки.") + " Пересчитайте этап и подтвердите заново."
-    : n < 8 ? "Этап сверен. Переходите к следующему кнопкой «Далее»." : "Все этапы детали сверены. Можно выгружать сводную Тшт и Тпз.";
+    : n < 8 ? "Этап сверен. Переходите к следующему кнопкой «Далее»." : "Этап сверен. Статус всей детали и Тшт/Тпз смотри в сводной.";
 
   const groups = [];
   const byOp = new Map();
@@ -424,6 +444,11 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
   };
 
   return <div ref={reviewRoot} className={"wiz" + (stale ? " stale" : "")}>
+    {consent && !stale && <AiConsent action={consent === "part" ? partAction : stageAction}
+      onCancel={() => setConsent(null)} onRun={() => {
+        setConsent(null);
+        void (consent === "part" ? preparePart() : askAgent());
+      }}/>}
     <section className="card wiz-head">
       <div className="wh-row">
         <div className="wh-title">
@@ -461,8 +486,8 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
             <button type="button" className="btn wide" onClick={readDrawing}>Передать PDF и распознать</button>
             <button type="button" className="btn wide" onClick={() => setVisionConsent(false)}>Отмена</button>
           </div>}
-          {n === 1 && <button className="btn wide" type="button" disabled={!!busy} onClick={preparePart}>
-            <Icon name="agent"/>{busy === "draft-part" ? "Готовлю черновик…" : "Подготовить черновик детали"}
+          {n === 1 && <button className="btn wide" type="button" disabled={!!busy || stale} onClick={() => setConsent("part")}>
+            <Icon name="agent"/>{busy === "draft-part" ? "Предлагаю данные…" : partAction.label}
           </button>}
         </section>
         {parts.length > 1 && <section className="card info">
@@ -538,8 +563,8 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
             : n === 8 ? "Перенесёт время из выдержек по каждой операции. Программа считает итоги. Уже заполненные поля не изменятся."
             : "Предложит значения с пояснениями. Уже заполненные поля не изменятся.")
             : "Проверит поля этапа и напишет замечания."} Решение остаётся за вами.</p>
-          <button className="btn wide" type="button" disabled={!!busy} onClick={askAgent}>
-            {busy === "agent" ? <span className="spin" aria-hidden="true"/> : <Icon name="agent"/>}{busy === "agent" ? "ChatGPT думает…" : draftStage ? draftCopy : "Спросить ChatGPT"}</button>
+          <button className="btn wide" type="button" disabled={!!busy || stale} onClick={requestStageAi}>
+            {busy === "agent" ? <span className="spin" aria-hidden="true"/> : <Icon name="agent"/>}{busy === "agent" ? "ChatGPT думает…" : stageAction.label}</button>
         </section>}
         {!stale && <StepQuestion key={base + ":" + n} base={base} n={n} disabled={!!busy}/>}
         {agent && <AgentResult res={agent} fields={view.fields} stage={n} onField={goToField} onClose={() => setAgent(null)}/>}

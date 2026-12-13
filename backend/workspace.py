@@ -421,7 +421,8 @@ class Workspace:
                 keep["auto_value"] = prev.get("auto_value", f["value"])
                 merged[f["id"]] = keep
             else:
-                if prev and prev["status"] == "confirmed" and f.get("derived") and prev["value"] == f["value"]:
+                if prev and prev["status"] == "confirmed" and f.get("derived") and prev["value"] == f["value"] \
+                        and prev.get("input_sig") == f.get("input_sig") and not f.get("provisional"):
                     f = {**f, "status": "confirmed"}
                 merged[f["id"]] = {**f, "auto_value": f["value"]}
         step["fields"] = merged
@@ -448,33 +449,43 @@ class Workspace:
     def _step1(self, pid, part, d, data, facts, ptype, params, st):
         route = self.route(part)
         dsrc = src(d["name"], "основная надпись и ТТ", facts.get("material"), 1, d["id"])
-        caps = "Тех. возможности завода на 31.01.2026 г..doc"
+        caps = (data.get("curated") or {}).get(".doc")
+        caps_id = next((f["id"] for f in data.get("files", []) if f["name"] == caps), None)
+        material = facts.get("material")
+        def capabilities(section, excerpt=None):
+            return src(caps, section, excerpt, file_id=caps_id) if caps else None
         out = [field("material", "Материал", facts.get("material"), "", dsrc, kind="text", required=True),
                field("mass", "Масса детали", facts.get("mass_kg"), "кг", src(d["name"], "основная надпись", None, 1, d["id"]),
                      required=True)]
         if ptype == "housing":
             out += [
-                field("blank_type", "Вид заготовки", "Отливка из высокопрочного чугуна (литьё в песчаные формы)", "",
-                      src(caps, "Литейный участок №9", "высокопрочный чугун ВЧ40, ВЧ45, ВЧ60; масса отливок от 5 до 2500 кг"),
-                      kind="text", required=True),
+                field("blank_type", "Вид заготовки", "Отливка из высокопрочного чугуна" if
+                      (material or "").startswith("ВЧ") else None, "",
+                      dsrc if (material or "").startswith("ВЧ") else None, kind="text", required=True,
+                      reason="Тип заготовки требует проверки по материалу и чертежу."),
                 field("casting_accuracy", "Точность отливки по чертежу", facts.get("casting_accuracy"), "",
                       src(d["name"], "ТТ, п. 3", facts.get("casting_accuracy"), 1, d["id"]), kind="text"),
-                field("workshop", "Где получаем заготовку", "Литейный участок №9 (своё литьё)", "",
-                      src(caps, "Литейный участок №9"), kind="text"),
+                field("workshop", "Где получаем заготовку",
+                      "Кандидат: литейный участок №9; уточните массу отливки и применимость" if caps else None,
+                      "", capabilities("Литейный участок №9", "Масса отливок 5–2500 кг; ВЧ40, ВЧ45 и ВЧ60"),
+                      kind="text", reason="Не приложена сверенная версия техвозможностей производства."),
             ]
-            if facts.get("mass_kg") and facts["mass_kg"] < 5:
+            if caps and facts.get("mass_kg") and facts["mass_kg"] < 5:
                 out.append(field("mass_check", "Проверка массы отливки", None, "", None, kind="text",
                                  reason="Масса детали меньше 5 кг: проверьте, что масса отливки с припусками "
                                         "попадает в диапазон литейного участка (5–2500 кг)."))
         else:
             out += [
-                field("blank_type", "Вид заготовки", "Прокат круглый (пруток) из легированной стали", "",
-                      src(caps, "Термозаготовительный участок №1",
-                          "порезка заготовок из проката конструкционных и легированных сталей"),
-                      kind="text", required=True,
-                      options=["Прокат круглый (пруток) из легированной стали", "Поковка (до 200×200×200 мм)"]),
-                field("workshop", "Где получаем заготовку", "Термозаготовительный участок №1 (порезка проката)", "",
-                      src(caps, "Термозаготовительный участок №1"), kind="text"),
+                field("blank_type", "Вид заготовки",
+                      "Круглый прокат: " + material if (material or "").startswith("Сталь") else None, "",
+                      src(d["name"], "материал с чертежа; вид заготовки — кандидат для сверки",
+                          material, 1, d["id"]) if material else None, kind="text", required=True,
+                      options=[("Круглый прокат: " + material) if material else "Круглый прокат", "Поковка"],
+                      reason="Уточните материал и подходящую заготовку по чертежу."),
+                field("workshop", "Где получаем заготовку",
+                      "Кандидат: термозаготовительный участок №1 (порезка проката)" if caps else None, "",
+                      capabilities("Термозаготовительный участок №1"), kind="text",
+                      reason="Не приложена сверенная версия техвозможностей производства."),
             ]
         out += [
             field("blank_d", "Диаметр или размеры заготовки", None, "мм", None, required=True,
@@ -506,7 +517,7 @@ class Workspace:
         return out
 
     # Шаг 3 — оборудование
-    def machine_candidates(self, op_id, ptype, facts):
+    def machine_candidates(self, op_id, ptype, facts, blank_d=None, blank_l=None):
         kinds, prefer = OP_MACHINES.get((op_id, ptype), ((), ()))
         if not kinds:
             return []
@@ -517,11 +528,16 @@ class Workspace:
             if not m.get("available") or not m.get("quantity"):
                 continue
             text = f'{m.get("name", "")} {m.get("group", "")}'.lower()
-            fit = True
             if facts.get("mass_kg") and m.get("max_mass_kg") is not None and facts["mass_kg"] > m["max_mass_kg"]:
-                fit = False
-            if not fit:
                 continue
+            # A table dimension is not a turning envelope. Compare only documented like-for-like limits.
+            need = (blank_d, blank_l)
+            limits = (num(m.get("max_diameter_mm")), num(m.get("max_length_mm")))
+            comparable = [(v, lim) for v, lim in zip(need, limits) if v is not None and v > 0
+                          and lim is not None and lim > 0] if ptype == "shaft" and m.get("kind") == "turning" else []
+            if any(v > lim for v, lim in comparable):
+                continue
+            envelope_check = "dimensions_pass" if len(comparable) == len(need) else "unverified"
             score = 0
             for i, kw in enumerate(prefer):
                 if kw in text:
@@ -532,11 +548,12 @@ class Workspace:
             env_known = any(m.get(k) for k in ("max_diameter_mm", "max_length_mm", "max_part_mm", "table_mm", "range"))
             out.append({"key": m["key"], "label": f'{m.get("model")} — {m.get("name")}', "model": m.get("model"),
                         "name": m.get("name"), "section": m.get("section"), "quantity": m.get("quantity"),
-                        "cnc": m.get("cnc"), "envelope_known": env_known, "score": score,
+                        "cnc": m.get("cnc"), "envelope_known": env_known, "envelope_check": envelope_check,
+                        "setup_verified": False, "score": score,
                         "envelope": {k: m.get(k) for k in ("max_diameter_mm", "max_length_mm", "max_part_mm",
                                                            "table_mm", "max_mass_kg", "range")},
                         "source": m.get("source")})
-        out.sort(key=lambda x: (-x["score"], x["model"] or ""))
+        out.sort(key=lambda x: (x["envelope_check"] != "dimensions_pass", -x["score"], x["model"] or ""))
         return out[:12]
 
     def _step3(self, pid, part, d, data, facts, ptype, params, st):
@@ -546,17 +563,19 @@ class Workspace:
                 out.append(field(f'{op["id"]}:choice', f'{op["number"]} {op["title"]}', "Без станка (ОТК, контрольный стол)",
                                  "", None, kind="text", op=op["id"]))
                 continue
-            cands = self.machine_candidates(op["id"], ptype, facts)
+            cands = self.machine_candidates(op["id"], ptype, facts, num(self.value(st, 1, "blank_d")),
+                                           num(self.value(st, 1, "blank_l")))
             best = cands[0] if cands else None
             reason = None
             if best:
                 bits = [f'вид обработки «{KIND_LABEL.get(next((m["kind"] for m in self.plant.all("machine") if m["key"] == best["key"]), ""), "")}»',
-                        f'в наличии {best["quantity"]} шт.']
+                        f'в справочнике {best["quantity"]} шт.']
                 if params.get("production"):
                     bits.append("универсальный станок для мелкосерийного производства" if not best["cnc"]
                                 else "станок с ЧПУ: несколько переходов за один установ")
-                if not best["envelope_known"]:
-                    bits.append("габарит в справочнике не указан — проверьте")
+                bits.append("заготовка проходит по указанным Ø и длине" if best["envelope_check"] == "dimensions_pass"
+                            else "габарит заготовки или станка не проверен")
+                bits.append("крепление и режимы требуют проверки технологом")
                 reason = "; ".join(bits)
             f = field(f'{op["id"]}:choice', f'{op["number"]} {op["title"]}', best["key"] if best else None, "",
                       best and best["source"], kind="machine", op=op["id"], required=True,
@@ -615,12 +634,39 @@ class Workspace:
                       best and best["source"], kind="tool", op=op["id"], required=True, options=cands,
                       reason=None if best else "На складе нет подходящего инструмента с остатком больше нуля.")
             if best:
-                why = f'на складе {best["quantity"]} {best.get("unit") or "шт"}'
+                date = (data.get("stock") or {}).get("date")
+                why = f'по данным склада {best["quantity"]} {best.get("unit") or "шт"}'
+                why += f" на {date}" if date else "; дата остатков не установлена"
+                why += "; пригодность для конкретного перехода не подтверждена"
                 if op["id"] == "thread" and facts.get("threads"):
                     why += "; размер совпадает с резьбой на чертеже"
                 f["proposal"] = {"by": "program", "key": best["key"], "why": why}
             out.append(f)
         return out
+
+    @staticmethod
+    def spindle_field(st, o, nn, rpm):
+        """Keep the original editable field ID; expose the distinct speeds as metadata."""
+        prev = st["steps"].get("6", {}).get("fields", {}).get(f"{o}:n", {})
+        actual = prev.get("n_actual")
+        if "n_actual" not in prev and prev.get("derived") is False and prev.get("status") in ("edited", "confirmed"):
+            actual = num(prev.get("value"))
+        if actual is not None and (not math.isfinite(actual) or actual <= 0):
+            actual = None
+        calc = fmt(rpm, 0)
+        used = actual if actual is not None else calc
+        if actual is not None:
+            f = field(f"{o}:n", f"{nn} Фактическая частота вращения n", actual, "об/мин",
+                      src(None, "ввод технолога", prev.get("note")), op=o, status="edited")
+            f["note"] = prev.get("note")
+        else:
+            f = field(f"{o}:n", f"{nn} Частота вращения n (расчётная, пока не задана фактическая)", used,
+                      "об/мин", src(None, "расчёт") if calc is not None else None, op=o,
+                      formula="n = 1000·V / (π·D)", reason="Введите фактические обороты или задайте V и D для черновика.")
+        return {**f, "derived": True, "n_calc": calc, "n_actual": actual, "n_used": used,
+                "n_used_source": "actual" if actual is not None else ("calculated" if calc else None),
+                "input_sig": ["actual", actual] if actual is not None else ["calculated", calc],
+                "provisional": actual is None and calc is not None}
 
     # Шаг 6 — режимы резания
     def _step6(self, pid, part, d, data, facts, ptype, params, st):
@@ -641,9 +687,7 @@ class Workspace:
                 field(f"{o}:t", f"{nn} Глубина резания t", None, "мм", None, op=o, reason=NO_TABLE),
                 field(f"{o}:s", f"{nn} Подача S", None, "мм/об", None, op=o, required=True, reason=NO_TABLE),
                 field(f"{o}:v", f"{nn} Скорость резания V", None, "м/мин", None, op=o, required=True, reason=NO_TABLE),
-                {**field(f"{o}:n", f"{nn} Частота вращения n", fmt(rpm, 0), "об/мин", src(None, "расчёт"), op=o,
-                         formula="n = 1000·V / (π·D)", editable=True,
-                         reason="Посчитается из V и D."), "derived": True},
+                self.spindle_field(st, o, nn, rpm),
             ]
         return out
 
@@ -668,7 +712,23 @@ class Workspace:
             f = field(f"{o}:line", f'{op["number"]} {op["title"]}', line or None, "", src(None, "шаги 2–6"),
                       kind="text", op=o, required=True,
                       reason="Не хватает данных из шагов 3, 5 или 6." if not line else None)
-            f["derived"] = True
+            blockers = []
+            checks = [(3, "choice", "станок")] if o != "control" else []
+            if o in CUTTING_OPS:
+                checks.extend([(4, "surface", "поверхность"), (4, "z", "припуск"), (5, "choice", "инструмент")])
+                checks.extend((6, k, label) for k, label in
+                              (("d", "диаметр"), ("l", "длина"), ("i", "проходы"), ("t", "глубина"),
+                               ("s", "подача"), ("v", "скорость"), ("n", "обороты")))
+            for n, key, label in checks:
+                entry = st["steps"].get(str(n), {}).get("fields", {}).get(f"{o}:{key}", {})
+                if entry.get("value") in (None, "") or entry.get("status") != "confirmed" or entry.get("provisional"):
+                    blockers.append(label)
+            if (m and (not m.get("available") or not m.get("quantity"))) or (t and not t.get("quantity")):
+                blockers.append("доступность станка или инструмента")
+            f.update(derived=True, provisional=bool(blockers), blockers=blockers,
+                     input_sig=[line, blockers])
+            if line and blockers:
+                f["value"] = "Черновик — не сверено: " + ", ".join(blockers) + ". " + line
             f["parts"] = {"machine": m and {"key": m["key"], "model": m.get("model"), "name": m.get("name"),
                                             "available": m.get("available"), "quantity": m.get("quantity")},
                           "tool": t and {"key": t["key"], "name": t["name"], "quantity": t.get("quantity")},
@@ -683,18 +743,24 @@ class Workspace:
         for op in self.operations(pid, part, st):
             o, nn = op["id"], op["number"]
             L, i = num(self.value(st, 6, f"{o}:l")), num(self.value(st, 6, f"{o}:i"))
-            n_, s_ = num(self.value(st, 6, f"{o}:n")), num(self.value(st, 6, f"{o}:s"))
-            to = L * i / (n_ * s_) if (L and i and n_ and s_) else None
-            to_val = num(self.value(st, 8, f"{o}:to"))
+            rpm_field = st["steps"].get("6", {}).get("fields", {}).get(f"{o}:n", {})
+            n_, s_ = num(rpm_field.get("value")), num(self.value(st, 6, f"{o}:s"))
+            to = L * i / (n_ * s_) if all(x is not None and math.isfinite(x) and x > 0
+                                         for x in (L, i, n_, s_)) else None
+            previous_to = st["steps"].get("8", {}).get("fields", {}).get(f"{o}:to", {})
+            manual_to = previous_to.get("derived") is False and previous_to.get("status") in ("edited", "confirmed")
+            to_val = num(previous_to.get("value")) if manual_to else None
+            basis = (("actual_rpm" if rpm_field.get("n_used_source") == "actual" else "calculated_rpm")
+                     if to is not None else ("manual_time" if to_val is not None else None))
+            time_sig = [basis, L, i, n_, s_, to_val,
+                        rpm_field.get("note") if basis == "actual_rpm" else previous_to.get("note") if manual_to else None]
+            provisional = basis == "calculated_rpm"
             to_f = field(f"{o}:to", f"{nn} Основное время То", fmt(to, 3), "мин",
                          src(None, "расчёт по режимам шага 6") if to else None, op=o, formula="То = L·i / (n·S)",
                          reason="Посчитается из L, i, n, S шага 6, или введите вручную (для нережущих операций — время по карте)."
                          if o in CUTTING_OPS else "Для этой операции введите время по технологической карте или замеру.")
-            to_f["derived"] = to is not None
-            if to is None:
-                prev = st["steps"].get("8", {}).get("fields", {}).get(f"{o}:to")
-                if prev and prev.get("status") in ("edited", "confirmed", "skipped"):
-                    to_f["derived"] = False
+            to_f.update(derived=(to is not None or not manual_to), time_basis=basis,
+                        input_sig=time_sig, provisional=provisional)
             out.append(to_f)
             tv = num(self.value(st, 8, f"{o}:tv"))
             a = num(self.value(st, 8, f"{o}:a"))
@@ -707,7 +773,7 @@ class Workspace:
             f = field(f"{o}:tsht", f"{nn} Штучное время Тшт", fmt(tsht, 2), "мин", src(None, "расчёт") if tsht else None,
                       op=o, formula="Тшт = (То + Тв) · (1 + а/100)", required=True,
                       reason="Посчитается, когда заданы То, Тв и а.")
-            f["derived"] = True
+            f.update(derived=True, time_basis=basis, input_sig=[*time_sig, tv, a], provisional=provisional)
             out.append(f)
             out.append(field(f"{o}:tpz", f"{nn} Подготовительно-заключительное Тпз", None, "мин на партию", None, op=o,
                              required=True, reason=NO_TABLE))
@@ -716,8 +782,8 @@ class Workspace:
             f = field(f"{o}:tshtk", f"{nn} Штучно-калькуляционное Тшт-к", fmt(tk, 2), "мин", src(None, "расчёт") if tk else None,
                       op=o, formula="Тшт-к = Тшт + Тпз / партия",
                       reason="Нужны Тшт, Тпз и размер партии (в ТЗ партия не указана — задайте в параметрах проекта).")
-            f["derived"] = True
-            f["editable"] = False
+            f.update(derived=True, editable=False, time_basis=basis,
+                     input_sig=[*time_sig, tv, a, tpz, batch], provisional=provisional)
             out.append(f)
         return out
 
@@ -732,10 +798,15 @@ class Workspace:
             raise ValueError("Это поле считается программой и не редактируется.")
         if f["kind"] == "number" and value not in (None, ""):
             v = num(value)
-            if v is None or v < 0:
-                raise ValueError("Нужно неотрицательное число.")
+            if v is None or not math.isfinite(v) or v < 0:
+                raise ValueError("Нужно конечное неотрицательное число.")
+            if n == 6 and fid.endswith((":d", ":l", ":i", ":s", ":v", ":n")) and (v <= 0 or (fid.endswith(":i") and not v.is_integer())):
+                raise ValueError("Нужно положительное значение; число проходов должно быть целым.")
             value = v
-        if f["value"] != value:
+        manual_rpm = n == 6 and fid.endswith(":n")
+        if manual_rpm:
+            f["n_actual"] = value if value != "" else None
+        if f["value"] != value or manual_rpm or (note is not None and f.get("note") != note):
             f["was"] = f["value"] if f.get("was") is None else f["was"]
             f["value"] = value if value not in ("",) else None
             f["status"] = "edited" if f["value"] is not None else "empty"
@@ -746,8 +817,9 @@ class Workspace:
         step["updated_at"] = now()
         step["confirmed_at"] = None
         self.save(pid, part, st)
-        if n in (3, 5, 6, 8) or n == 1:
-            follow = {3: (7,), 5: (7,), 6: (6, 7, 8), 8: (8,), 1: ()}[n]
+        if n in (1, 3, 4, 5, 6, 8):
+            follow = {3: (7,), 4: (7,), 5: (7,), 6: (6, 7, 8), 8: (8,),
+                      1: (3, 7) if fid in ("blank_d", "blank_l") else ()}[n]
             for m in follow:
                 if str(m) in st["steps"]:
                     st = self.compute(pid, part, m, st)
@@ -770,12 +842,14 @@ class Workspace:
         for fid, f in step["fields"].items():
             if fids and fid not in fids:
                 continue
-            if f["value"] not in (None, "") and f["status"] in ("auto", "edited", "agent"):
+            if f["value"] not in (None, "") and f["status"] in ("auto", "edited", "agent") and not f.get("provisional"):
                 f["status"] = "confirmed"
                 f.pop("recheck", None)
         if not fids:
             step["confirmed_at"] = now()
         self.save(pid, part, st)
+        if n in (3, 4, 5, 6) and "7" in st["steps"]:
+            return self.compute(pid, part, 7, st)
         return st
 
     def accept_proposal(self, pid, part, n, fid):
@@ -916,7 +990,9 @@ class Workspace:
                 total_ops += 1
                 f = norm_fields.get(f'{op["id"]}:tsht')
                 tp = norm_fields.get(f'{op["id"]}:tpz')
-                if f and f["value"] is not None and f["status"] == "confirmed" and tp and tp["status"] in ("confirmed", "skipped"):
+                if (f and f["value"] is not None and f["status"] == "confirmed" and not f.get("provisional")
+                        and (not f.get("derived") or f.get("input_sig") is not None)
+                        and tp and tp["value"] is not None and tp["status"] == "confirmed"):
                     confirmed_ops += 1
             ptype = part_type(d, drawing_facts(d))
             parts.append({"id": part, "title": part_title(d), "file": d["name"], "type": ptype,

@@ -8,7 +8,8 @@ STATUS = {"auto": "посчитано программой", "edited": "изме
 
 def _src(f):
     s = f.get("source") or {}
-    return " · ".join(str(x) for x in (s.get("file"), s.get("section"), s.get("excerpt")) if x) or ""
+    items = tuple(dict.fromkeys(str(x) for x in (s.get("file"), s.get("section"), s.get("excerpt"), f.get("note")) if x))
+    return " · ".join(items)
 
 
 def _draft(ws, pid):

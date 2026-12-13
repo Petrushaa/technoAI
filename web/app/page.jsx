@@ -116,9 +116,9 @@ export default function Page() {
     try { localStorage.removeItem(LAST); } catch {}
     get("/api/ws/projects").then(setProjects);
   };
-  const deleteProject = async (id, adminKey) => {
-    const key = adminKey || getDeleteKey(id);
-    if (!key) throw new Error("Для этого проекта нужен ключ администратора.");
+  const deleteProject = async id => {
+    const key = getDeleteKey(id);
+    if (!key) throw new Error("В этом браузере нет права на удаление проекта.");
     await req(`/api/ws/projects/${encodeURIComponent(id)}`, {method: "DELETE", headers: {"X-Project-Delete-Key": key}});
     setProjects(list => list.filter(p => p.id !== id));
     try {

@@ -49,7 +49,6 @@ export function StartView({projects, onCreate, onCreateFromFiles, onOpen, onDele
   const [files, setFiles] = useState([]);
   const [kit, setKit] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
-  const [adminKey, setAdminKey] = useState("");
   const [busy, setBusy] = useState(false);
   useEffect(() => { get("/api/project").then(setKit).catch(() => setKit({files: []})); }, []);
   const kitDrawings = (kit?.files || []).filter(f => f.role === "Чертёж").length;
@@ -107,19 +106,20 @@ export function StartView({projects, onCreate, onCreateFromFiles, onOpen, onDele
           <Icon name="chev"/>
         </button>
         <button className="btn icon ghost danger project-delete" type="button" disabled={busy}
-          aria-label={`Удалить проект «${p.name}»`} title="Удалить проект" onClick={() => { setAdminKey(""); setDeleteTarget(p); }}>
+          aria-label={`Удалить проект «${p.name}»`} title="Удалить проект" onClick={() => {
+            if (!canDelete(p.id)) {
+              toast("Удаление в этом браузере недоступно. Для старого проекта обратитесь к администратору.", true);
+              return;
+            }
+            setDeleteTarget(p);
+          }}>
           <Icon name="trash"/>
         </button>
       </div>)}</div>
     </section>}
-    {deleteTarget && <Confirm danger yes="Удалить проект" disabled={!canDelete(deleteTarget.id) && !adminKey}
-      text={`Точно удалить проект «${deleteTarget.name}»? Его файлы и расчёты будут удалены без возможности восстановления.`}
-      onClose={() => { setDeleteTarget(null); setAdminKey(""); }} onYes={() => run(() => onDelete(deleteTarget.id, adminKey))}>
-      {!canDelete(deleteTarget.id) && <label>Для проекта, созданного в другом браузере или раньше, нужен ключ администратора.
-        <input className="inp" type="password" autoComplete="off" maxLength={200} aria-label="Ключ администратора"
-          value={adminKey} onChange={e => setAdminKey(e.target.value)}/>
-      </label>}
-    </Confirm>}
+    {deleteTarget && <Confirm danger yes="Да, удалить"
+      text={`Удалить проект «${deleteTarget.name}»? Его файлы и расчёты восстановить не получится.`}
+      onClose={() => setDeleteTarget(null)} onYes={() => run(() => onDelete(deleteTarget.id))}/>}
   </div>;
 }
 

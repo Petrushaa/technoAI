@@ -330,8 +330,8 @@ def drawing_vision(pid: str, part: str, body: ModelConsent):
         raise HTTPException(502, str(exc))
     except ValueError as exc:
         raise HTTPException(422, str(exc))
-    guard(lambda: ws().save_drawing_vision(pid, part, result, model, digest))
-    return {"model": model, "drawing_vision": result}
+    found = guard(lambda: ws().save_drawing_vision(pid, part, result, model, digest))
+    return {"model": model, "drawing_vision": {**result, "blank_dimensions": found}}
 
 
 @router.get("/api/ws/projects/{pid}/export/summary.xlsx")

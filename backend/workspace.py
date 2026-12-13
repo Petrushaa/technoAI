@@ -20,7 +20,7 @@ import uuid
 
 from .engine import analyze_drawing
 from .plant_store import fits, KIND_LABEL, PlantStore
-from . import sources, ai_draft
+from . import sources, ai_draft, blank_vision
 
 # Проект, с которым сейчас идёт работа: от него зависят файлы, детали и данные завода.
 _PID = ContextVar("technoai_project", default=None)
@@ -227,7 +227,7 @@ class Workspace:
         folder = self.files_dir(pid)
         folder.mkdir(parents=True, exist_ok=True)
         before = self.bundle_for(pid)
-        saved, refused = [], []
+        saved, refused, revised = [], [], set()
         for name, body in items:
             name = safe_name(name)
             ext = Path(name).suffix.lower()
@@ -245,10 +245,27 @@ class Workspace:
             if old_file and path.is_file() and path.read_bytes() != body:
                 st = self.state(pid, old_file["id"])
                 if st.pop("drawing_vision", None) is not None:
+                    first = st["steps"].get("1", {})
+                    fields = first.get("fields", {})
+                    for f in fields.values():
+                        if f.get("drawing_ocr"):
+                            f.update(value=None, status="empty", source=None,
+                                     reason="Чертёж заменён. Распознайте его заново.", auto_value=None)
+                            f.pop("drawing_ocr", None)
+                            f.pop("was", None)
+                    if first:
+                        first["confirmed_at"] = None
+                        first["updated_at"] = now()
+                        revised.add(old_file["id"])
                     self.save(pid, old_file["id"], st)
             path.write_bytes(body)
             saved.append(name)
         self._refresh_plant(pid, before)
+        for part in revised.intersection(self.part_ids(pid)):
+            st = self.state(pid, part)
+            for n in (1, 3, 7):
+                if str(n) in st["steps"]:
+                    st = self.compute(pid, part, n, st)
         self.touch_project(pid)
         return {"saved": saved, "refused": refused, **self.files(pid)}
 
@@ -447,7 +464,7 @@ class Workspace:
         for f in fresh:
             prev = old.get(f["id"])
             if prev and prev["status"] in ("edited", "confirmed", "agent", "skipped") and f.get("editable", True) \
-                    and not f.get("derived"):
+                    and not f.get("derived") and not (prev.get("drawing_ocr") and prev["status"] == "agent"):
                 keep = {**f, "value": prev["value"], "status": prev["status"], "was": prev.get("was"),
                         "note": prev.get("note"), "reason": prev.get("reason") if prev["value"] in (None, "") else None}
                 if prev["status"] == "confirmed" and prev.get("auto_value") != f["value"] and f["value"] is not None \
@@ -457,6 +474,13 @@ class Workspace:
                 if prev.get("ai_draft"):
                     keep["ai_draft"] = prev["ai_draft"]
                     keep["source"] = prev["source"]
+                if n == 1 and f["id"] in {"blank_d", "blank_l", "blank_section"}:
+                    if prev.get("drawing_ocr") and prev["status"] == "confirmed":
+                        keep["drawing_ocr"] = prev["drawing_ocr"]
+                        keep["source"] = prev["source"]
+                    else:
+                        keep.pop("drawing_ocr", None)
+                        keep["source"] = prev.get("source")
                 merged[f["id"]] = keep
             else:
                 if prev and prev["status"] == "confirmed" and f.get("derived") and prev["value"] == f["value"] \
@@ -527,13 +551,29 @@ class Workspace:
                       capabilities("Термозаготовительный участок №1"), kind="text",
                       reason="Не приложена сверенная версия техвозможностей производства."),
             ]
-        out += [
-            field("blank_d", "Диаметр или размеры заготовки", None, "мм", None, required=True,
-                  reason="Наибольший размер детали программа с чертежа не снимает (читается только текст PDF). "
-                         "Введите размер по чертежу с припуском."),
-            field("blank_l", "Длина заготовки", None, "мм", None,
-                  reason="Введите длину по чертежу с припуском на подрезку торцов."),
-        ]
+        result = st.get("drawing_vision") or {}
+        found = (blank_vision.suggestions(result) if result.get("document_hash") == d.get("sha256") else {})
+        old_blank = st["steps"].get("1", {}).get("fields", {}).get("blank_section", {})
+        has_section = "blank_section" in found or (bool(old_blank.get("value"))
+                      and old_blank.get("status") in ("edited", "confirmed"))
+        for fid, label, kind, required in (
+            ("blank_d", "Диаметр круглой заготовки", "number", not has_section),
+            ("blank_section", "Сечение заготовки (ширина × высота)", "text", has_section),
+            ("blank_l", "Длина заготовки", "number", True),
+        ):
+            reading = found.get(fid)
+            if reading:
+                envelope = reading["basis"] == "part_envelope"
+                source_label = ("Габарит детали без припуска (ИИ)" if envelope
+                                else "Размер заготовки с чертежа (ИИ, нужна сверка)")
+                f = field(fid, label, reading["value"], "мм",
+                          src(d["name"], source_label, reading["evidence"], reading["page"], d["id"]),
+                          status="agent", kind=kind, required=required)
+                f["drawing_ocr"] = {k: reading[k] for k in ("evidence", "page", "basis")}
+            else:
+                f = field(fid, label, None, "мм", None, kind=kind, required=required,
+                          reason="Распознайте чертёж ИИ. Если размер не прочитан уверенно, введите его вручную.")
+            out.append(f)
         if facts.get("hardness"):
             out.append(field("hardness", "Твёрдость по ТТ", facts["hardness"], "", src(d["name"], "ТТ, п. 1", None, 1, d["id"]),
                              kind="text"))
@@ -609,13 +649,17 @@ class Workspace:
 
     def _step3(self, pid, part, d, data, facts, ptype, params, st):
         out = []
+        def approved_dimension(key):
+            f = st["steps"].get("1", {}).get("fields", {}).get(key, {})
+            if f.get("recheck") or (f.get("drawing_ocr") and f.get("status") != "confirmed"):
+                return None
+            return num(f.get("value"))
         for op in self.operations(pid, part, st):
             if op["id"] == "control":
                 out.append(field(f'{op["id"]}:choice', f'{op["number"]} {op["title"]}', "Без станка (ОТК, контрольный стол)",
                                  "", None, kind="text", op=op["id"]))
                 continue
-            cands = self.machine_candidates(op["id"], ptype, facts, num(self.value(st, 1, "blank_d")),
-                                           num(self.value(st, 1, "blank_l")))
+            cands = self.machine_candidates(op["id"], ptype, facts, approved_dimension("blank_d"), approved_dimension("blank_l"))
             best = cands[0] if cands else None
             reason = None
             if best:
@@ -866,6 +910,8 @@ class Workspace:
                 raise ValueError("Нужно конечное неотрицательное число.")
             if n == 6 and fid.endswith((":d", ":l", ":i", ":s", ":v", ":n")) and (v <= 0 or (fid.endswith(":i") and not v.is_integer())):
                 raise ValueError("Нужно положительное значение; число проходов должно быть целым.")
+            if n == 1 and fid in ("blank_d", "blank_l") and v <= 0:
+                raise ValueError("Размер заготовки должен быть больше нуля.")
             value = v
         manual_rpm = n == 6 and fid.endswith(":n")
         if manual_rpm:
@@ -873,10 +919,13 @@ class Workspace:
         if f["value"] != value or manual_rpm or (note is not None and f.get("note") != note):
             f["was"] = f["value"] if f.get("was") is None else f["was"]
             f["value"] = value if value not in ("",) else None
-            f["status"] = "edited" if f["value"] is not None else "empty"
+            cleared_reading = f["value"] is None and f.get("drawing_ocr")
+            f["status"] = "edited" if f["value"] is not None else "skipped" if cleared_reading else "empty"
+            if cleared_reading:
+                f["reason"] = "Распознанный размер отклонён технологом."
             f["note"] = note
             f.pop("recheck", None)
-            if f.pop("ai_draft", None):
+            if f.pop("ai_draft", None) or f.pop("drawing_ocr", None):
                 f["source"] = None
             if f.get("derived"):
                 f["derived"] = False
@@ -885,7 +934,7 @@ class Workspace:
         self.save(pid, part, st)
         if n in (1, 3, 4, 5, 6, 8):
             follow = {3: (7,), 4: (7,), 5: (7,), 6: (6, 7, 8), 8: (8,),
-                      1: (3, 7) if fid in ("blank_d", "blank_l") else ()}[n]
+                      1: (1, 3, 7) if fid == "blank_section" else (3, 7) if fid in ("blank_d", "blank_l") else ()}[n]
             for m in follow:
                 if str(m) in st["steps"]:
                     st = self.compute(pid, part, m, st)
@@ -914,7 +963,7 @@ class Workspace:
         if not fids:
             step["confirmed_at"] = now()
         self.save(pid, part, st)
-        for target in ({3: (7,), 4: (7,), 5: (7,), 6: (7, 8), 8: (8,)}.get(n, ())):
+        for target in ({1: (3, 7), 3: (7,), 4: (7,), 5: (7,), 6: (7, 8), 8: (8,)}.get(n, ())):
             if str(target) in st["steps"]:
                 st = self.compute(pid, part, target, st)
         return st
@@ -1123,8 +1172,18 @@ class Workspace:
         if sha256(path.read_bytes()).hexdigest() != document_hash:
             raise ValueError("Чертёж заменён во время распознавания. Повторите запрос.")
         st = self.state(pid, part)
-        st["drawing_vision"] = {**result, "model": model, "document_hash": document_hash}
-        self.save(pid, part, st)
+        found = blank_vision.suggestions(result)
+        st["drawing_vision"] = {**result, "model": model, "document_hash": document_hash,
+                                "blank_dimensions": found}
+        first = st["steps"].get("1", {})
+        if found or any(f.get("drawing_ocr") for f in first.get("fields", {}).values()):
+            st = self.compute(pid, part, 1, st)
+            for n in (3, 7):
+                if str(n) in st["steps"]:
+                    st = self.compute(pid, part, n, st)
+        else:
+            self.save(pid, part, st)
+        return found
 
     def draft_packet(self, pid, part, n):
         if n not in ai_draft.TASKS:

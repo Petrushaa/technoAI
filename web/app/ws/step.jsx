@@ -101,6 +101,11 @@ function FieldRow({f, act, onOpen, setDirty, flash}) {
         {f.was != null && f.was !== f.value && <span className="was">было {fmt(f.was)}</span>}
         {f.kind !== "machine" && f.kind !== "tool" && <Source s={f.source} onOpen={onOpen}/>}
       </div>
+      {f.drawing_ocr && <div className="reason">
+        <b>{f.drawing_ocr.basis === "part_envelope" ? "Габарит готовой детали:" : "На чертеже:"}</b> {f.drawing_ocr.evidence}
+        {f.drawing_ocr.basis === "part_envelope" && f.status !== "confirmed" &&
+          <div>Это значение без припуска. Уточните размер заготовки перед подтверждением.</div>}
+      </div>}
       {f.ai_draft && <div className="reason"><b>Обоснование ИИ:</b> {f.ai_draft.basis}</div>}
       {f.provisional && !empty && <div className="reason">Черновик: сначала проверьте исходные данные.</div>}
       {f.plant_issue && <div className="reason neg">{f.plant_issue}</div>}
@@ -273,6 +278,7 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
   const [busy, setBusy] = useState("");
   const [agent, setAgent] = useState(false);
   const reviewRoot = useRef(null);
+  const [visionConsent, setVisionConsent] = useState(false);
   const [err, setErr] = useState("");
   const draftStage = [4, 6, 7, 8].includes(n);
   const load = async () => {
@@ -285,7 +291,7 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
       setView(v); setErr("");
     } catch (e) { setErr(e.message); }
   };
-  useEffect(() => { setAgent(false); load(); }, [pid, part, n]);
+  useEffect(() => { setAgent(false); setVisionConsent(false); load(); }, [pid, part, n]);
 
   const run = async (label, fn) => {
     setBusy(label);
@@ -318,12 +324,16 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
     finally { setBusy(""); }
   };
   const readDrawing = async () => {
-    if (!window.confirm("Передать страницы и текст PDF в настроенный ИИ-сервис? Продолжайте только если передача этого чертежа разрешена.")) return;
+    setVisionConsent(false);
     setBusy("vision"); setAgent(null);
     try {
-      await post(`${base}/drawing-vision`, {allow_external: true});
+      const r = await post(`${base}/drawing-vision`, {allow_external: true});
       await load();
-      toast("Распознавание готово. Сверьте результат с PDF.");
+      const sizes = Object.values(r.drawing_vision?.blank_dimensions || {});
+      toast(sizes.some(v => v.basis === "part_envelope")
+        ? "Габариты детали подставлены в «Заготовку» без припуска. Проверьте и уточните размеры."
+        : sizes.length ? "Найдены размеры заготовки. Сверьте их на этапе «Заготовка»."
+        : "Распознавание готово. Подходящие размеры прочитать не удалось.");
     } catch (e) { toast(e.message, true); }
     finally { setBusy(""); }
   };
@@ -407,9 +417,15 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
           </dl>
           <button className="btn wide" type="button" onClick={() => onOpenSource({file: view.part.file, page: 1, file_id: part})}>
             <Icon name="pdf"/>Открыть чертёж</button>
-          {(n === 1 || n === 2) && <button className="btn wide" type="button" disabled={!!busy} onClick={readDrawing}>
+          {(n === 1 || n === 2) && <button className="btn wide" type="button" disabled={!!busy}
+            aria-expanded={visionConsent} onClick={() => setVisionConsent(v => !v)}>
             <Icon name="agent"/>{busy === "vision" ? "Читаю чертёж…" : "Распознать чертёж ИИ"}
           </button>}
+          {visionConsent && <div role="group" aria-label="Передача чертежа в ИИ">
+            <p className="reason">Страницы и текст PDF будут переданы в настроенный ИИ-сервис. Продолжайте только если передача этого чертежа разрешена.</p>
+            <button type="button" className="btn wide" onClick={readDrawing}>Передать PDF и распознать</button>
+            <button type="button" className="btn wide" onClick={() => setVisionConsent(false)}>Отмена</button>
+          </div>}
           {n === 1 && <button className="btn wide" type="button" disabled={!!busy} onClick={preparePart}>
             <Icon name="agent"/>{busy === "draft-part" ? "Готовлю черновик…" : "Подготовить черновик детали"}
           </button>}

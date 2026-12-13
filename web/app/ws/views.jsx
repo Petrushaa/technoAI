@@ -341,11 +341,11 @@ export function ReleaseView({ov}) {
       <div className="btns"><a className="btn primary big" href={`${base}/export/summary.xlsx`} download><Icon name="out"/>Скачать сводную XLSX</a></div>
     </section>
     <h2 className="section-title">XLSX по деталям</h2>
-    <div className="cards">{ov.parts.map(p => <div className="pcard" key={p.id}>
+    <div className="cards release-cards">{ov.parts.map(p => <div className="pcard" key={p.id}>
       <span className="t">{p.title}<small>сверено {p.done} из 8 · {p.ops === 0 ? "нет операций" : "с нормами " + (p.confirmed_ops ?? 0) + " из " + (p.ops ?? 0)}</small></span>
-      <a className="btn" href={`${base}/parts/${p.id}/export.xlsx`} download><Icon name="out"/>Скачать XLSX</a>
+      <a className="btn export-secondary" href={`${base}/parts/${p.id}/export.xlsx`} download><Icon name="out"/>Скачать XLSX</a>
     </div>)}</div>
-    <h2 className="section-title">Ещё не готово</h2>
+    <h2 className="section-title">Запланированные документы</h2>
     <div className="note">Маршрутная карта по ГОСТ 3.1118 и пояснительная записка запланированы, но в этой версии их нет.</div>
   </div>;
 }

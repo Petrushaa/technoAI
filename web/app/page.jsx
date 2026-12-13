@@ -257,8 +257,9 @@ export default function Page() {
       <div className="side-project">
         <button type="button" className="pswitch" onClick={leaveProject} title="Все проекты">
           <span className="lbl"><small>Проект</small>{ov.project.name}</span><Icon name="menu"/></button>
-        <button className="btn run" type="button" disabled={running || !ov.parts.length} onClick={runAll}>
-          {running ? <span className="spin" aria-hidden="true"/> : <Icon name="play"/>}{running ? "Считаю…" : "Рассчитать черновики по всем деталям"}</button>
+        <button className="btn run" type="button" disabled={running || !ov.parts.length} onClick={runAll}
+          title="Рассчитать черновики по всем деталям" aria-label={running ? "Считаю…" : "Рассчитать черновики по всем деталям"}>
+          {running ? <span className="spin" aria-hidden="true"/> : <Icon name="play"/>}<span>{running ? "Считаю…" : "Рассчитать все черновики"}</span></button>
       </div>
       <nav className="side-nav">
         {nav("overview", "home", "Обзор проекта")}

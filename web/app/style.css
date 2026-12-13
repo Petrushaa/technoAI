@@ -304,12 +304,12 @@ button.link:focus-visible{outline:none;box-shadow:var(--focus);border-radius:2px
 .brand .mark{font-size:18px;font-weight:600}
 .brand b{display:block;font-size:17px;line-height:20px;font-weight:600;letter-spacing:.01em}
 .brand small{display:block;font-size:12px;line-height:16px;color:var(--side-mut)}
-.side-project{display:grid;gap:10px;padding:0 14px 14px}
+.side-project{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding:0 14px 14px}
 .pswitch{display:flex;align-items:center;gap:8px;width:100%;padding:8px 10px;border:0;border-radius:10px;background:var(--side-hl);color:inherit;text-align:left}
 .pswitch:hover{background:var(--side-on)}
 .pswitch .lbl{flex:1;min-width:0;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pswitch small{display:block;font-size:11px;line-height:14px;color:var(--side-mut);font-weight:400}
-.btn.run{width:100%;height:40px;background:#fff;color:#0b4a43;box-shadow:none}
+.btn.run{width:100%;min-width:0;min-height:40px;height:auto;padding-block:8px;white-space:normal;text-align:center;background:#fff;color:#0b4a43;box-shadow:none}
 .btn.run:hover{background:#eef7f5}
 :root[data-theme="dark"] .btn.run{background:var(--acc);color:var(--acc-tx)}
 .side-nav{flex:1;overflow:auto;padding:4px 10px 12px;scrollbar-width:thin;scrollbar-color:var(--side-on) transparent}
@@ -352,7 +352,7 @@ kbd{display:inline-flex;align-items:center;height:20px;padding:0 6px;border-radi
 .view .page>.part-head{margin-bottom:12px}
 
 /* =================== мастер детали =================== */
-.wiz{display:grid;gap:16px;padding-bottom:32px;transition:opacity .15s var(--ease)}
+.wiz{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;padding-bottom:32px;transition:opacity .15s var(--ease)}
 .wiz.stale{opacity:.55}
 .wiz-head{padding:16px 20px 8px;position:sticky;top:0;z-index:5}
 .wh-row{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
@@ -390,8 +390,27 @@ kbd{display:inline-flex;align-items:center;height:20px;padding:0 6px;border-radi
 .stepper li.cur button{background:var(--sunk)}
 
 .wiz-body{display:grid;grid-template-columns:240px minmax(0,1fr) 300px;gap:16px;align-items:start}
-.wiz-left,.wiz-right{display:grid;gap:16px}
-.wiz-main{display:grid;gap:16px;min-width:0}
+.wiz-left,.wiz-right{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;gap:16px}
+.wiz-main{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;min-width:0}
+.wiz-body > *{min-width:0}
+.wiz .btn,.wiz .st{white-space:normal;overflow-wrap:anywhere}
+.wiz .btn{min-height:36px;height:auto;padding-block:6px}
+.wiz .btn.big{min-height:44px}
+.wiz .btn.small{min-height:28px}
+.wiz .fval > *{min-width:0}
+.wiz .ro,.wiz .flabel,.wiz-right{overflow-wrap:anywhere}
+.wiz .ro{white-space:pre-wrap}
+.wiz .fval textarea {width:100%;height:auto;min-height:62px;padding-block:7px;resize:vertical}
+.wiz .fval:has([aria-invalid]){flex-wrap:wrap}
+.st.history{color:var(--sec)}
+.st.suggestion{color:var(--info)}
+.st.suggestion i{border-radius:2px;transform:rotate(45deg)}
+.release-cards{grid-template-columns:repeat(auto-fill,minmax(min(100%,250px),1fr))}
+.release-cards .t{display:grid;align-content:start;gap:4px;overflow-wrap:anywhere}
+.release-cards .t small{margin-left:0;color:var(--sec)}
+.release-cards .pcard{grid-template-rows:1fr auto}
+.release-cards .export-secondary{appearance:none;background:var(--raise);color:var(--tx)}
+.release-cards .export-secondary:hover{background:var(--acc-soft);color:var(--tx)}
 .wiz-main .group{margin:0;border-radius:var(--r-card);box-shadow:var(--shadow),inset 0 0 0 1px var(--hl)}
 .wiz-main .frow{grid-template-columns:minmax(150px,.9fr) minmax(0,1.7fr)}
 .wiz-main .frow .fmeta{grid-column:2}

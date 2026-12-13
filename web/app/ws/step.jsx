@@ -3,9 +3,10 @@ import {useEffect, useRef, useState} from "react";
 import {reviewTarget, focusReviewField} from "./review-links.mjs";
 import {aiAction} from "./ai-action.mjs";
 import {readNumberEntry} from "./number-entry.mjs";
+import {fieldDisplayStatus, routeDisplayText} from "./review-display.mjs";
 import StepQuestion from "./step-question";
 import Icon, {Status} from "./icons";
-import {get, post, put, STEP_VERB, STEP_HINT, STATUS_WORD, fmt} from "../api.mjs";
+import {get, post, put, STEP_VERB, STEP_HINT, fmt} from "../api.mjs";
 
 const STEP_NAMES = ["Заготовка", "Предварительный маршрут", "Оборудование", "Припуски", "Инструмент", "Режимы резания",
   "Окончательный маршрут", "Норма времени"];
@@ -51,7 +52,9 @@ function Source({s, onOpen}) {
 }
 
 function NumberInput({f, onSave, setDirty}) {
-  const saved = "n_actual" in f ? f.n_actual ?? "" : f.value ?? "";
+  const instruction = f.id.endsWith(":instruction");
+  const display = value => instruction ? routeDisplayText(value) : value;
+  const saved = display("n_actual" in f ? f.n_actual ?? "" : f.value ?? "");
   const [v, setV] = useState(saved);
   const [inputError, setInputError] = useState("");
   const orig = useRef(saved);
@@ -85,7 +88,7 @@ function NumberInput({f, onSave, setDirty}) {
     const job = onSave(f.id, parsed.value, result => {
       const field = result?.fields?.find(x => x.id === f.id);
       if (!field) return;
-      const committed = "n_actual" in field ? field.n_actual ?? "" : field.value ?? "";
+      const committed = display("n_actual" in field ? field.n_actual ?? "" : field.value ?? "");
       const unchanged = String(draft.current) === String(sent);
       orig.current = committed;
       if (unchanged) {
@@ -98,9 +101,10 @@ function NumberInput({f, onSave, setDirty}) {
     void job.finally(() => { pending.current = null; });
   };
   const isNum = f.kind === "number";
-  if (f.context_only) {
-    return <textarea className="inp text" aria-label={f.label} rows={3} maxLength={2000}
-      value={v} placeholder="Название источника и строка с нормами"
+  if (f.context_only || instruction) {
+    return <textarea className={"inp text" + (instruction ? " route-instruction" : "")} aria-label={f.label} rows={3}
+      maxLength={f.context_only ? 2000 : undefined}
+      value={v} placeholder={instruction ? "Опишите переход" : "Название источника и строка с нормами"}
       onChange={e => mark(e.target.value)} onBlur={save}/>;
   }
   if (f.options && f.kind === "text" && !f.options[0]?.key) {
@@ -150,7 +154,8 @@ function Choice({f, onSave, onAccept, onOpen}) {
   </div>;
 }
 
-function FieldRow({f, act, onOpen, setDirty, flash}) {
+function FieldRow({f, act, onOpen, setDirty, flash, stepState}) {
+  const badge = fieldDisplayStatus(f, stepState);
   const ref = useRef(null);
   useEffect(() => { if (flash && ref.current) focusReviewField(ref.current); }, [flash]);
   const ro = f.editable === false || READONLY.test(f.id);
@@ -164,7 +169,7 @@ function FieldRow({f, act, onOpen, setDirty, flash}) {
       {f.kind === "machine" || f.kind === "tool"
         ? <Choice f={f} onSave={act.save} onAccept={act.accept} onOpen={onOpen}/>
         : ro ? <span className={"ro" + (/:tsht$/.test(f.id) && !empty ? " big" : "") + (empty ? " muted" : "")}>
-            {empty ? "пусто" : fmt(f.value)}</span>
+            {empty ? "пусто" : /:line$/.test(f.id) ? routeDisplayText(fmt(f.value)) : fmt(f.value)}</span>
         : <NumberInput f={f} onSave={act.save} setDirty={setDirty}/>}
       {f.unit && <span className="unit">{f.unit}</span>}
     </div>
@@ -173,8 +178,7 @@ function FieldRow({f, act, onOpen, setDirty, flash}) {
       {"n_calc" in f && f.n_calc != null && <div className="reason">Расчётное значение: {fmt(f.n_calc)} {f.unit} (не фактическая настройка станка).</div>}
       {f.id.endsWith(":tv") && <div className="reason">На одну деталь: установка, снятие, вспомогательные замеры и другие действия вне основной обработки. Не Тпз на партию.</div>}
       <div className="line">
-        <span className={"st " + ({confirmed: "confirmed", skipped: "new", empty: "questions", edited: "computed", agent: "computed", auto: "computed"}[f.status] || "new")}>
-          <i aria-hidden="true"/><span>{f.status === "agent" && f.ai_draft?.source_kind === "norm_excerpt" ? "Из источника, не сверено" : STATUS_WORD[f.status] || f.status}</span></span>
+        <span className={"st " + badge.tone}><i aria-hidden="true"/><span>{badge.text}</span></span>
         {f.was != null && f.was !== f.value && <span className="was">было {fmt(f.was)}</span>}
         {f.kind !== "machine" && f.kind !== "tool" && <Source s={f.source} onOpen={onOpen}/>}
       </div>
@@ -596,7 +600,7 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
             if (n === 2 && key !== "_") return null;
             return <section className="group" key={key}>
               <header>{op ? <><span className="code">{op.number}</span><h3>{op.title}</h3></> : <h3>{n === 2 ? "Признаки с чертежа" : "Общие данные"}</h3>}</header>
-              {list.map(f => <FieldRow key={f.id} f={f} act={act} onOpen={onOpenSource} setDirty={setDirty} flash={focus === f.id}/>)}
+              {list.map(f => <FieldRow key={f.id} f={f} act={act} onOpen={onOpenSource} setDirty={setDirty} flash={focus === f.id} stepState={s.state}/>)}
             </section>;
           })}
         </>}
@@ -606,6 +610,8 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
         <section className={"card todo " + s.state}>
           <div className="todo-h"><span className="code acc">{n}</span><h3>{STEP_NAMES[n - 1]}</h3></div>
           <Status s={s}/>
+          {s.state === "recheck" && view.fields.some(f => f.status === "confirmed") &&
+            <p className="reason">«Ранее сверено» относится к прошлой проверке, не к текущей готовности этапа.</p>}
           {n === 3 && <div>
             {view.equipment_count === 0 && <p className="reason">В проекте нет станков. Добавьте PDF каталога или внесите оборудование вручную.</p>}
             <button type="button" className="btn wide" onClick={onCatalogFiles}><Icon name="up"/>Открыть загрузку каталога</button>

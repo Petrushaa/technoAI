@@ -66,10 +66,11 @@ def now():
 
 
 class PlantStore:
-    def __init__(self, path, bundle_loader, equipment_file=None):
+    def __init__(self, path, bundle_loader, equipment_file=None, folder=None):
         self.path = path
         self.bundle_loader = bundle_loader
         self.equipment_file = equipment_file
+        self.folder = folder          # папка с файлами проекта; None — общий комплект
 
     @contextmanager
     def db(self):
@@ -100,7 +101,7 @@ class PlantStore:
             name = next((f["name"] for f in data["files"] if f.get("role") == "Каталог оборудования"), None)
             if not name:
                 return [], None
-            rows = parse_equipment(sources.FOLDER / name)
+            rows = parse_equipment((self.folder or sources.FOLDER) / name)
             return rows, name
         stock = data.get("stock")
         if not stock:
@@ -111,10 +112,18 @@ class PlantStore:
             rows.append({
                 "key": sha256(f'{r["sheet"]}:{r["row"]}:{r["name"]}'.encode()).hexdigest()[:16],
                 "name": name, "unit": unit, "quantity": r["quantity"], "kind": tool_kind(name), "note": "",
-                "source": {"file": stock["file"], "section": f'{r["sheet"]}!A{r["row"]}', "excerpt": r["name"],
+                "source": {"file": stock["file"], "section": f'{r["sheet"]}!{r.get("column", "A")}{r["row"]}', "excerpt": r["name"],
                            "date": stock.get("date")},
             })
         return rows, f'{stock["file"]} на {stock.get("date") or "дату выгрузки"}'
+
+    def reseed(self, kind):
+        """Файл источника заменён: перечитать справочник с нуля (ручные правки этого вида сбрасываются)."""
+        with self.db() as con:
+            con.execute("DELETE FROM plant_item WHERE kind=?", (kind,))
+            con.execute("DELETE FROM plant_change WHERE kind=?", (kind,))
+            con.execute("DELETE FROM plant_meta WHERE kind=?", (kind,))
+        self.ensure(kind)
 
     def ensure(self, kind):
         with self.db() as con:

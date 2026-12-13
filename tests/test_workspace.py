@@ -130,7 +130,7 @@ def test_project_autopass_formulas_and_recheck(client):
     s5 = client.get(f"{u}/5").json()
     tool = next(f for f in s5["fields"] if f["id"] == "turn:choice")["value"]
     client.post(f"{u}/5/confirm", json={})
-    client.patch(f"/api/plant/stock/{tool}", json={"quantity": 0})
+    client.patch(f"/api/plant/stock/{tool}?project={pid}", json={"quantity": 0})   # склад этого проекта
     assert client.get(f"{u}/5").json()["step"]["state"] == "recheck"
 
     x = client.get(f"/api/ws/projects/{pid}/export/summary.xlsx")

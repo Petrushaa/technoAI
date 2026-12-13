@@ -6,7 +6,10 @@
 import re
 from hashlib import sha256
 
-from .sources import read_pdf, compact
+from .sources import read_pdf, compact, file_digest
+
+# Таблицы ЧПУ этого файла сверены вручную (plant_cnc.py). Для любого другого файла — общий разбор.
+CURATED_CNC_SHA256 = "24d751033fabab8f217e61f87d928c6506378d22c43b9f02e13ad478594bce7d"
 
 SECTIONS = (
     (r"Термозаготовительный участок №1", "Участок №1 (термозаготовительный)"),
@@ -120,7 +123,7 @@ def _split_line(line):
     return name.strip(" -–:"), model.strip(), qty, dims
 
 
-def parse_plain(pages, file_name):
+def parse_plain(pages, file_name, skip_cnc=True):
     machines, section, table, group, group_text, name = [], "", "", "", "", ""
     cnc_mode = False
     for page_no, text in enumerate(pages, 1):
@@ -137,7 +140,7 @@ def parse_plain(pages, file_name):
                 cnc_mode = "числовым программным" in line
                 group, name = "", ""
                 continue
-            if cnc_mode:
+            if cnc_mode and skip_cnc:
                 continue
             parsed = _split_line(line)
             if not parsed:
@@ -156,8 +159,9 @@ def parse_plain(pages, file_name):
             machines.append({
                 "key": _key(file_name, page_no, table, full, model, len(machines)),
                 "section": section, "table": table, "group": group, "name": full or "Станок",
-                "model": model, "quantity": qty, "cnc": None, "kind": kind_of(f"{full} {group}"),
-                "available": True, "note": "",
+                "model": model, "quantity": qty, "cnc": "ЧПУ" if cnc_mode else None, "kind": kind_of(f"{full} {group}"),
+                "available": True,
+                "note": "Строка таблицы ЧПУ разобрана автоматически — проверьте модель, ЧПУ и количество." if cnc_mode else "",
                 **env,
                 "source": {"file": file_name, "page": page_no, "section": f"табл. {table}" if table else section,
                            "excerpt": line},
@@ -186,4 +190,6 @@ def parse_cnc(file_name):
 def parse_equipment(path):
     pages = [re.sub(r"\bNo\s*(?=\d)", "№", x) for x in read_pdf(str(path))]
     name = path.name
-    return parse_plain(pages, name) + parse_cnc(name)
+    if file_digest(path) == CURATED_CNC_SHA256:
+        return parse_plain(pages, name) + parse_cnc(name)
+    return parse_plain(pages, name, skip_cnc=False)

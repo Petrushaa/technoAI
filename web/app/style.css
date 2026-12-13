@@ -338,3 +338,24 @@ button.src{color:var(--acc-ink);text-decoration:underline;text-decoration-color:
 .only-narrow{display:none}
 @media (max-width:820px){.only-narrow{display:inline-flex}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+/* загрузка файлов проекта */
+.drop{display:flex;align-items:center;gap:12px;padding:16px;border-radius:12px;background:var(--card);
+  box-shadow:inset 0 0 0 1px var(--hl2);outline:1px dashed var(--hl2);outline-offset:-6px;color:var(--sec);
+  transition:background-color .15s var(--ease),box-shadow .15s var(--ease)}
+.drop > div{flex:1;min-width:0;display:grid;gap:2px}
+.drop b{font-weight:500;color:var(--tx)}
+.drop.over{background:var(--acc-soft);box-shadow:inset 0 0 0 1px var(--acc-line);outline-color:var(--acc-line)}
+.drop.busy{opacity:.7}
+.hero .kit .f .btn{margin-left:auto}
+.hero p.was{font-size:13px;line-height:20px}
+button.link{background:none;border:0;padding:0;font:inherit;text-align:left;color:var(--acc-ink);cursor:pointer;text-decoration:underline;text-underline-offset:2px}
+button.link:hover{color:var(--acc)}
+button.link:disabled{color:var(--mut);cursor:default}
+button.link:focus-visible{outline:none;box-shadow:var(--focus);border-radius:2px}
+.page .lead{color:var(--sec);font-size:14px;line-height:22px;margin:0 0 12px}
+.page .drop{margin-bottom:16px}
+.notes{display:grid;gap:4px;margin:0 0 16px;padding:10px 12px;border-radius:10px;background:var(--sunk);color:var(--warn);font-size:13px}
+.tbl.files td{vertical-align:top}
+.tbl.files td:first-child{display:flex;gap:8px;align-items:center}
+@media (max-width:640px){.drop{flex-wrap:wrap}.drop .btn{width:100%}}

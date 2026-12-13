@@ -28,7 +28,8 @@ async def local_write(request:Request, call_next):
         return Response("Local requests only",status_code=403)
     length=request.headers.get("content-length","0")
     if len(length)>10 or not length.isascii() or not length.isdecimal(): return Response("Invalid length",status_code=400)
-    if request.method not in ("GET","HEAD","OPTIONS") and int(length)>TECH_PDF+131072:
+    multi=request.url.path=="/api/ws/projects/upload" or (request.url.path.startswith("/api/ws/projects/") and request.url.path.endswith("/files"))
+    if request.method not in ("GET","HEAD","OPTIONS") and int(length)>(96*1024*1024 if multi else TECH_PDF+131072):
         return Response("File too large",status_code=413)
     response=await call_next(request)
     response.headers["X-Content-Type-Options"]="nosniff"

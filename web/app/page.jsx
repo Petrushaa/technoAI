@@ -3,8 +3,8 @@ import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import Icon, {Status} from "./ws/icons";
 import StepView from "./ws/step";
 import {StockView, MachinesView} from "./ws/plant";
-import {StartView, Overview, TaskView, ReleaseView, NormsView, DrawingView, Palette} from "./ws/views";
-import {get, post} from "./api.mjs";
+import {StartView, Overview, TaskView, ReleaseView, NormsView, DrawingView, Palette, FilesView} from "./ws/views";
+import {get, post, upload, setProject} from "./api.mjs";
 
 const LAST = "technoai-project";
 const THEME = "technoai-theme";
@@ -88,6 +88,7 @@ export default function Page() {
   }, []);
 
   const openProject = async id => {
+    setProject(id);
     setPid(id);
     try { localStorage.setItem(LAST, id); } catch {}
     const o = await get(`/api/ws/projects/${id}`);
@@ -102,6 +103,15 @@ export default function Page() {
     setProjects(await get("/api/ws/projects"));
     await openProject(o.project.id);
     toast("Проект создан. Нажмите «Посчитать все детали».");
+  };
+  const createFromFiles = async (name, files) => {
+    const o = await upload("/api/ws/projects/upload", files, {name});
+    setProjects(await get("/api/ws/projects"));
+    await openProject(o.project.id);
+    const refused = o.upload.refused.map(x => `${x.name}: ${x.why}`).join(" ");
+    toast(o.parts.length ? `Распознано деталей: ${o.parts.length}. Нажмите «Посчитать все детали».${refused ? " Не взяты: " + refused : ""}`
+      : "Чертежей среди файлов не нашлось. Добавьте PDF во вкладке «Файлы проекта». " + refused, !o.parts.length || !!refused);
+    if (!o.parts.length) openTab({type: "files", title: "Файлы проекта"});
   };
 
   const openTab = useCallback(t => {
@@ -153,6 +163,7 @@ export default function Page() {
       {label: "Посчитать все детали", icon: "play", do: runAll},
       {label: "Обзор проекта", icon: "box", do: () => openTab({type: "overview", title: "Обзор проекта"})},
       {label: "Техническое задание и параметры", icon: "task", do: () => openTab({type: "task", title: "ТЗ"})},
+      {label: "Файлы проекта: загрузить и распознать", icon: "up", do: () => openTab({type: "files", title: "Файлы проекта"})},
       {label: "Склад инструмента", icon: "tool", do: () => openTab({type: "stock", title: "Склад инструмента"})},
       {label: "Оборудование", icon: "machine", do: () => openTab({type: "machines", title: "Оборудование"})},
       {label: "Выпуск документов", icon: "out", do: () => openTab({type: "release", title: "Выпуск"})},
@@ -176,9 +187,11 @@ export default function Page() {
       case "stock": return <StockView toast={toast} onChanged={() => refresh()}/>;
       case "machines": return <MachinesView toast={toast} onChanged={() => refresh()} onOpenSource={openSource}/>;
       case "task": return <TaskView ov={ov} toast={toast} onChanged={() => refresh()}/>;
+      case "files": return <FilesView ov={ov} toast={toast} onChanged={() => refresh()}
+        onOpen={f => openSource({file: f.name, file_id: f.id})}/>;
       case "release": return <ReleaseView ov={ov}/>;
       case "norms": return <NormsView/>;
-      case "drawing": return <DrawingView tab={tab}/>;
+      case "drawing": return <DrawingView tab={tab} pid={pid}/>;
       default: return null;
     }
   };
@@ -186,7 +199,7 @@ export default function Page() {
   if (!ready) return null;
   if (!ov) return <div className="app" style={{gridTemplateColumns: "minmax(0,1fr)", gridTemplateRows: "48px minmax(0,1fr) 28px"}}>
     <header className="top"><span className="brand"><b>T</b>TechnoAI</span><span className="spacer"/><ThemeSwitch pref={pref} setPref={setPref}/></header>
-    <StartView projects={projects} onCreate={createProject} onOpen={openProject} toast={toast}/>
+    <StartView projects={projects} onCreate={createProject} onCreateFromFiles={createFromFiles} onOpen={openProject} toast={toast}/>
     <footer className="status"><span>Локальная программа · данные остаются на этом компьютере</span></footer>
     {toastMsg && <div className={"toast" + (toastMsg.err ? " err" : "")} role="status">{toastMsg.text}</div>}
   </div>;
@@ -201,7 +214,7 @@ export default function Page() {
       <span className="spacer"/>
       <button className="cmdk" type="button" onClick={() => setPalette(true)}><Icon name="search"/><span className="lbl">Найти и открыть</span><kbd>Ctrl K</kbd></button>
       <ThemeSwitch pref={pref} setPref={setPref}/>
-      <button className="btn small ghost" type="button" onClick={() => { setOv(null); setPid(null); setTabs([]); try { localStorage.removeItem(LAST); } catch {} get("/api/ws/projects").then(setProjects); }}>Все проекты</button>
+      <button className="btn small ghost" type="button" onClick={() => { setOv(null); setPid(null); setProject(null); setTabs([]); try { localStorage.removeItem(LAST); } catch {} get("/api/ws/projects").then(setProjects); }}>Все проекты</button>
     </header>
 
     <aside className="side" aria-label="Проект">
@@ -214,6 +227,8 @@ export default function Page() {
         <button type="button" className={"ti" + (tab?.type === "overview" ? " on" : "")} onClick={() => openTab({type: "overview", title: "Обзор проекта"})}><Icon name="box"/><span className="lbl">Обзор проекта</span></button>
         <button type="button" className={"ti" + (tab?.type === "task" ? " on" : "")} onClick={() => openTab({type: "task", title: "ТЗ"})}><Icon name="task"/><span className="lbl">Техническое задание</span>
           {!ov.params.batch && <span className="st questions" title="Не задан размер партии"><i aria-hidden="true"/></span>}</button>
+        <button type="button" className={"ti" + (tab?.type === "files" ? " on" : "")} onClick={() => openTab({type: "files", title: "Файлы проекта"})}><Icon name="file"/><span className="lbl">Файлы проекта</span>
+          <span className="meta">{ov.files.length}</span></button>
         <div className="tg"><div className="th">Детали</div>
           {ov.parts.map(p => <div key={p.id}>
             <button type="button" className="ti part" aria-expanded={!!open[p.id]} onClick={() => setOpen(o => ({...o, [p.id]: !o[p.id]}))}>

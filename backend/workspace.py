@@ -5,6 +5,10 @@
 Каждое поле хранит значение, источник, состояние и прежнее значение после правки.
 """
 from contextlib import contextmanager
+from contextvars import ContextVar
+from functools import wraps
+from pathlib import Path
+import shutil
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
@@ -14,7 +18,31 @@ import sqlite3
 import uuid
 
 from .engine import analyze_drawing
-from .plant_store import fits, KIND_LABEL
+from .plant_store import fits, KIND_LABEL, PlantStore
+from . import sources
+
+# Проект, с которым сейчас идёт работа: от него зависят файлы, детали и данные завода.
+_PID = ContextVar("technoai_project", default=None)
+
+UPLOAD_EXT = {".pdf", ".xlsx", ".docx", ".doc", ".djvu"}
+UPLOAD_LIMIT = 24 * 1024 * 1024
+
+
+def scoped(fn):
+    @wraps(fn)
+    def run(self, pid, *args, **kw):
+        token = _PID.set(pid)
+        try:
+            return fn(self, pid, *args, **kw)
+        finally:
+            _PID.reset(token)
+    return run
+
+
+def safe_name(name):
+    name = Path(str(name or "")).name.replace("\\", "_").strip().lstrip(".")
+    name = re.sub(r'[<>:"/|?*\x00-\x1f]', "_", name)
+    return name[:150]
 
 STEPS = (
     (1, "blank", "Заготовка"),
@@ -132,9 +160,111 @@ def src(file=None, where=None, excerpt=None, page=None, file_id=None):
 class Workspace:
     def __init__(self, path, bundle_loader, plant):
         self.path = path
-        self.bundle_loader = bundle_loader
-        self.plant = plant
+        self._kit_bundle = bundle_loader     # общий комплект — для старых проектов без своих файлов
+        self._kit_plant = plant
+        self._plants = {}
         self._routes = {}
+
+    # ---------- файлы проекта ----------
+    def project_dir(self, pid):
+        return Path(self.path).parent / "projects" / re.sub(r"[^0-9a-f]", "", str(pid))
+
+    def files_dir(self, pid):
+        return self.project_dir(pid) / "files"
+
+    def has_files(self, pid):
+        return bool(pid) and self.files_dir(pid).is_dir()
+
+    def bundle_for(self, pid):
+        if self.has_files(pid):
+            return sources.bundle_of(self.files_dir(pid))
+        return self._kit_bundle()
+
+    def bundle_loader(self):
+        return self.bundle_for(_PID.get())
+
+    def plant_for(self, pid):
+        if not self.has_files(pid):
+            return self._kit_plant
+        if pid not in self._plants:
+            self._plants[pid] = PlantStore(self.project_dir(pid) / "plant.sqlite3",
+                                           lambda: self.bundle_for(pid), folder=self.files_dir(pid))
+        return self._plants[pid]
+
+    @property
+    def plant(self):
+        return self.plant_for(_PID.get())
+
+    def part_ids(self, pid):
+        if self.has_files(pid):
+            return [d["id"] for d in self.bundle_for(pid)["drawings"]]
+        return self.project_row(pid)["params"]["parts"]
+
+    def files(self, pid):
+        data = self.bundle_for(pid)
+        return {"files": [{"id": f["id"], "name": f["name"], "role": f.get("role"), "status": f.get("status"),
+                           "size": f.get("size")} for f in data["files"]],
+                "warnings": data.get("warnings", []), "own": self.has_files(pid)}
+
+    def add_files(self, pid, items):
+        """items: [(имя, байты)]. Файлы с тем же именем заменяются. Справочники завода перечитываются,
+        если пришёл новый каталог оборудования или склад."""
+        self.project_row(pid)
+        folder = self.files_dir(pid)
+        folder.mkdir(parents=True, exist_ok=True)
+        before = self.bundle_for(pid)
+        saved, refused = [], []
+        for name, body in items:
+            name = safe_name(name)
+            ext = Path(name).suffix.lower()
+            if not name or ext not in UPLOAD_EXT:
+                refused.append({"name": name or "без имени", "why": "Поддерживаются PDF, XLSX, DOCX, DOC, DJVU."})
+                continue
+            if len(body) > UPLOAD_LIMIT:
+                refused.append({"name": name, "why": "Файл больше 24 МБ."})
+                continue
+            if ext == ".pdf" and not body.startswith(b"%PDF"):
+                refused.append({"name": name, "why": "Это не PDF."})
+                continue
+            (folder / name).write_bytes(body)
+            saved.append(name)
+        self._refresh_plant(pid, before)
+        self.touch_project(pid)
+        return {"saved": saved, "refused": refused, **self.files(pid)}
+
+    def remove_file(self, pid, file_id):
+        before = self.bundle_for(pid)
+        f = next((x for x in before["files"] if x["id"] == file_id), None)
+        if not f or not self.has_files(pid):
+            raise KeyError(file_id)
+        (self.files_dir(pid) / f["name"]).unlink(missing_ok=True)
+        with self.db() as con:
+            con.execute("DELETE FROM ws_part WHERE project=? AND part=?", (pid, file_id))
+        self._refresh_plant(pid, before)
+        self.touch_project(pid)
+        return self.files(pid)
+
+    def file_path(self, pid, file_id):
+        data = self.bundle_for(pid)
+        f = next((x for x in data["files"] if x["id"] == file_id), None)
+        if not f:
+            raise KeyError(file_id)
+        folder = self.files_dir(pid) if self.has_files(pid) else sources.FOLDER
+        return folder / f["name"]
+
+    def _refresh_plant(self, pid, before):
+        after = self.bundle_for(pid)
+        plant = self.plant_for(pid)
+        sig = lambda d, role: [(f["name"], f.get("size")) for f in d["files"] if f.get("role") == role]
+        if sig(before, "Каталог оборудования") != sig(after, "Каталог оборудования"):
+            plant.reseed("machine")
+        if sig(before, "Склад инструмента") != sig(after, "Склад инструмента"):
+            plant.reseed("stock")
+        self._routes.clear()
+
+    def touch_project(self, pid):
+        with self.db() as con:
+            con.execute("UPDATE ws_project SET updated=? WHERE id=?", (now(), pid))
 
     @contextmanager
     def db(self):
@@ -159,9 +289,15 @@ class Workspace:
             rows = con.execute("SELECT id, name, created, updated FROM ws_project ORDER BY updated DESC").fetchall()
         return [dict(r) for r in rows]
 
-    def create(self, name):
-        data = self.bundle_loader()
+    def create(self, name, source="kit"):
+        """source="kit": копия комплекта задания в папку проекта; "upload": пустой проект под свои файлы."""
         pid = uuid.uuid4().hex[:12]
+        folder = self.files_dir(pid)
+        folder.mkdir(parents=True, exist_ok=True)
+        if source == "kit":
+            for f in sources.resolve_files():
+                shutil.copy2(f, folder / f.name)
+        data = self.bundle_for(pid)
         task = data.get("task") or {}
         params = {
             "production": task.get("production"), "load_factor": task.get("load_factor"),
@@ -193,7 +329,7 @@ class Workspace:
             con.execute("UPDATE ws_project SET params=?, updated=? WHERE id=?",
                         (json.dumps(params, ensure_ascii=False), now(), pid))
         if "batch" in changes:
-            for part in params["parts"]:
+            for part in self.part_ids(pid):
                 st = self.state(pid, part)
                 if st["steps"].get("8"):
                     self.compute(pid, part, 8, st)
@@ -203,6 +339,9 @@ class Workspace:
         with self.db() as con:
             con.execute("DELETE FROM ws_project WHERE id=?", (pid,))
             con.execute("DELETE FROM ws_part WHERE project=?", (pid,))
+        self._plants.pop(pid, None)
+        if self.project_dir(pid).is_dir():
+            shutil.rmtree(self.project_dir(pid), ignore_errors=True)
 
     def rename(self, pid, name):
         with self.db() as con:
@@ -287,8 +426,7 @@ class Workspace:
         return st
 
     def run_all(self, pid):
-        params = self.project_row(pid)["params"]
-        for part in params["parts"]:
+        for part in self.part_ids(pid):
             st = self.state(pid, part)
             for n, _, _ in STEPS:
                 st = self.compute(pid, part, n, st)
@@ -740,7 +878,7 @@ class Workspace:
         names = {d["id"]: d for d in data["drawings"]}
         parts, problems = [], []
         total_ops = confirmed_ops = 0
-        for part in p["params"]["parts"]:
+        for part in self.part_ids(pid):
             if part not in names:
                 continue
             d = names[part]
@@ -785,6 +923,11 @@ class Workspace:
                                 "text": "В ТЗ партия не указана. Без неё не считается Тшт-к.", "kind": "param"})
         files = [{"name": f["name"], "role": f.get("role"), "status": f.get("status"), "id": f["id"]}
                  for f in data["files"]]
+        if not parts:
+            problems.insert(0, {"part": None, "part_title": "Проект", "step": None, "step_title": "Файлы",
+                                "field": "files", "label": "Нет чертежей",
+                                "text": "Загрузите чертежи деталей в PDF: по каждому программа построит восемь шагов.",
+                                "kind": "param"})
         return {"project": {k: p[k] for k in ("id", "name", "created", "updated")}, "params": p["params"],
                 "parts": parts, "problems": problems, "files": files,
                 "stats": {"ops": total_ops, "confirmed_ops": confirmed_ops,
@@ -872,3 +1015,10 @@ class Workspace:
                            for r in remarks if isinstance(r, dict)][:40]
         self.save(pid, part, st)
         return {"applied": [r["field"] for r in step["remarks"]], "rejected": []}
+
+
+for _name in ("project_row", "set_params", "delete_project", "rename", "state", "save", "touch", "part_info",
+              "operations", "compute", "run_all", "set_value", "skip", "confirm", "accept_proposal", "set_ops",
+              "apply_agent", "overview", "step_view", "agent_packet", "agent_reply", "files", "add_files",
+              "remove_file", "file_path", "part_ids"):
+    setattr(Workspace, _name, scoped(getattr(Workspace, _name)))

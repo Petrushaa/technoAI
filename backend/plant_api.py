@@ -1,13 +1,33 @@
-from fastapi import APIRouter, HTTPException
+from contextvars import ContextVar
+
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from .plant_store import (PlantStore, filter_machines, filter_stock, KIND_LABEL, TOOL_KIND_LABEL)
 
-router = APIRouter()
 STORE: PlantStore | None = None
+PROJECT = ContextVar("plant_project", default=None)
+
+
+async def project_param(request: Request):
+    """Справочники завода свои у каждого проекта: ?project=<id>. Без него — общий комплект."""
+    PROJECT.set(request.query_params.get("project") or None)
+
+
+from fastapi import Depends  # noqa: E402
+router = APIRouter(dependencies=[Depends(project_param)])
 
 
 def store():
+    pid = PROJECT.get()
+    if pid:
+        from . import workspace_api
+        ws = workspace_api.ws()
+        try:
+            ws.project_row(pid)
+        except KeyError:
+            raise HTTPException(404, "Проект не найден")
+        return ws.plant_for(pid)
     if STORE is None:
         raise HTTPException(503, "Справочники не инициализированы")
     return STORE

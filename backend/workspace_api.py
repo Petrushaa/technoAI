@@ -1,10 +1,10 @@
 import json
 
-from fastapi import APIRouter, HTTPException
-from fastapi.responses import Response
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
-from .workspace import Workspace, STEPS
+from .workspace import Workspace, STEPS, UPLOAD_LIMIT
 
 router = APIRouter()
 WS: Workspace | None = None
@@ -33,6 +33,7 @@ def step_no(n):
 
 class NewProject(BaseModel):
     name: str = Field(default="Заказ", max_length=120)
+    source: str = Field(default="kit", pattern="^(kit|upload)$")
 
 
 class Params(BaseModel):
@@ -82,8 +83,59 @@ def projects():
 
 @router.post("/api/ws/projects")
 def create(body: NewProject):
-    pid = ws().create(body.name)
+    pid = ws().create(body.name, body.source)
     return ws().overview(pid)
+
+
+MAX_FILES = 40
+
+
+def read_uploads(files):
+    if len(files) > MAX_FILES:
+        raise HTTPException(413, f"За раз можно загрузить до {MAX_FILES} файлов.")
+    items = []
+    for f in files:
+        body = f.file.read(UPLOAD_LIMIT + 1)
+        items.append((f.filename, body))
+    return items
+
+
+@router.post("/api/ws/projects/upload")
+def create_from_files(name: str = Form(default="Заказ", max_length=120), files: list[UploadFile] = File(...)):
+    """Новый проект сразу из загруженных файлов: чертежи, каталог оборудования, склад, ТЗ."""
+    items = read_uploads(files)
+    pid = ws().create(name, "upload")
+    result = ws().add_files(pid, items)
+    return {"upload": {k: result[k] for k in ("saved", "refused")}, **ws().overview(pid)}
+
+
+@router.get("/api/ws/projects/{pid}/files")
+def project_files(pid: str):
+    return guard(lambda: ws().files(pid))
+
+
+@router.post("/api/ws/projects/{pid}/files")
+def add_files(pid: str, files: list[UploadFile] = File(...)):
+    items = read_uploads(files)
+    return guard(lambda: ws().add_files(pid, items))
+
+
+@router.delete("/api/ws/projects/{pid}/files/{file_id}")
+def remove_file(pid: str, file_id: str):
+    return guard(lambda: ws().remove_file(pid, file_id))
+
+
+@router.api_route("/api/ws/projects/{pid}/files/{file_id}", methods=["GET", "HEAD"])
+def open_file(pid: str, file_id: str):
+    path = guard(lambda: ws().file_path(pid, file_id))
+    if not path.is_file():
+        raise HTTPException(404, "Файл не найден")
+    kind = {".pdf": "application/pdf",
+            ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}.get(path.suffix.lower(),
+                                                                                                    "application/octet-stream")
+    return FileResponse(path, media_type=kind, filename=path.name,
+                        content_disposition_type="inline" if kind == "application/pdf" else "attachment")
 
 
 @router.get("/api/ws/projects/{pid}")

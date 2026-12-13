@@ -1,35 +1,69 @@
 "use client";
-import {useEffect, useState} from "react";
+import {useEffect, useRef, useState} from "react";
 import Icon, {Status} from "./icons";
-import {API, get, post, patch, fmt} from "../api.mjs";
+import {Confirm} from "./plant";
+import {API, get, post, patch, del, upload, fmt, kb, ACCEPT} from "../api.mjs";
 
 const ROLE = {"Чертёж": "pdf", "Техническое задание": "task", "Каталог оборудования": "machine", "Склад инструмента": "box", "Методика": "book"};
 
-export function StartView({projects, onCreate, onOpen, toast}) {
-  const [name, setName] = useState("Хакатон Сбер — комплект задания");
+const plural = (n, one, few, many) => {
+  const a = n % 10, b = n % 100;
+  return a === 1 && b !== 11 ? one : a >= 2 && a <= 4 && (b < 12 || b > 14) ? few : many;
+};
+
+const ROLE_HINT = {
+  "Чертёж": "станет деталью проекта",
+  "Каталог оборудования": "станки для выбора на шаге 3",
+  "Склад инструмента": "остатки для выбора инструмента",
+  "Техническое задание": "тип производства и коэффициент загрузки",
+};
+
+/** Зона загрузки: перетаскивание или выбор файлов. */
+export function Drop({onFiles, busy, label = "Перетащите сюда файлы заказа или выберите их"}) {
+  const input = useRef(null);
+  const [over, setOver] = useState(false);
+  const pick = list => { const files = [...(list || [])]; if (files.length) onFiles(files); };
+  return <div className={"drop" + (over ? " over" : "") + (busy ? " busy" : "")}
+    onDragOver={e => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
+    onDrop={e => { e.preventDefault(); setOver(false); if (!busy) pick(e.dataTransfer.files); }}>
+    <Icon name="up"/>
+    <div><b>{label}</b><span className="was">Чертежи PDF, каталог оборудования PDF, склад XLSX, ТЗ DOCX. До 24 МБ на файл</span></div>
+    <button className="btn" type="button" disabled={busy} onClick={() => input.current?.click()}>Выбрать файлы</button>
+    <input ref={input} type="file" multiple accept={ACCEPT} hidden onChange={e => { pick(e.target.files); e.target.value = ""; }}/>
+  </div>;
+}
+
+export function StartView({projects, onCreate, onCreateFromFiles, onOpen, toast}) {
+  const [name, setName] = useState("Новый заказ");
+  const [files, setFiles] = useState([]);
   const [kit, setKit] = useState(null);
   const [busy, setBusy] = useState(false);
-  const loadKit = () => { setKit(null); get("/api/project").then(setKit).catch(e => setKit({files: [], error: e.message})); };
-  useEffect(loadKit, []);
-  const files = kit?.files || [];
-  const drawings = files.filter(f => f.role === "Чертёж").length;
+  useEffect(() => { get("/api/project").then(setKit).catch(() => setKit({files: []})); }, []);
+  const kitDrawings = (kit?.files || []).filter(f => f.role === "Чертёж").length;
+  const add = list => setFiles(old => [...old.filter(o => !list.some(n => n.name === o.name)), ...list]);
+  const run = async fn => { setBusy(true); try { await fn(); } catch (e) { toast(e.message, true); } finally { setBusy(false); } };
+  const pdfs = files.filter(f => /\.pdf$/i.test(f.name)).length;
   return <div className="pane"><div className="hero">
-    <h1>Проект — это заказ: все детали комплекта и данные завода</h1>
-    <p>Программа разложит комплект задания по проекту, посчитает по каждой детали восемь шагов ТЗ — от заготовки до Тшт и Тпз —
-      и покажет, что нужно проверить. Вы сверяете и подтверждаете; ничего не становится окончательным без вас.</p>
-    <div className="kit" aria-label="Файлы комплекта">
-      {!kit && <div className="f">Читаю файлы комплекта…</div>}
-      {kit?.error && <div className="f">Не удалось прочитать комплект: {kit.error} <button className="btn small" type="button" onClick={loadKit}>Повторить</button></div>}
-      {kit && !kit.error && files.length === 0 && <div className="f">Комплект не найден. Положите файлы задания в папку «Приложение к заданию» рядом с программой и обновите страницу.</div>}
-      {files.map(f => <div className="f" key={f.id}><Icon name={ROLE[f.role] || "file"}/><b>{f.name}</b><small>{f.role || "прочее"}</small></div>)}
-    </div>
+    <h1>Проект — это заказ: чертежи деталей и данные вашего завода</h1>
+    <p>Загрузите файлы заказа. Программа сама разберёт, где чертёж, где каталог оборудования, склад и ТЗ, и по каждой детали
+      посчитает восемь шагов — от заготовки до Тшт и Тпз. Вы сверяете и подтверждаете; ничего не становится окончательным без вас.</p>
+    <Drop onFiles={add} busy={busy}/>
+    {files.length > 0 && <div className="kit" aria-label="Выбранные файлы">
+      {files.map(f => <div className="f" key={f.name}><Icon name={/\.pdf$/i.test(f.name) ? "pdf" : /\.xlsx$/i.test(f.name) ? "box" : "file"}/>
+        <b>{f.name}</b><small>{kb(f.size)}</small>
+        <button className="btn small ghost" type="button" aria-label={"Убрать " + f.name}
+          onClick={() => setFiles(files.filter(x => x !== f))}><Icon name="x"/></button></div>)}
+    </div>}
     <div className="create">
       <input className="inp" aria-label="Название проекта" value={name} onChange={e => setName(e.target.value)}/>
-      <button className="btn primary big" type="button" disabled={busy || drawings === 0}
-        onClick={async () => { setBusy(true); try { await onCreate(name); } catch (e) { toast(e.message, true); } finally { setBusy(false); } }}>
-        {busy ? <span className="spin" aria-hidden="true"/> : <Icon name="plus"/>}Создать проект из комплекта</button>
+      <button className="btn primary big" type="button" disabled={busy || files.length === 0}
+        onClick={() => run(() => onCreateFromFiles(name, files))}>
+        {busy ? <span className="spin" aria-hidden="true"/> : <Icon name="plus"/>}Создать проект из файлов</button>
     </div>
-    {drawings > 0 && <p className="was">Найдено чертежей: {drawings}. Каждый станет деталью проекта.</p>}
+    {files.length > 0 && pdfs === 0 && <p className="was">Среди файлов нет PDF. Без чертежей деталей не будет — их можно добавить позже во вкладке «Файлы проекта».</p>}
+    {kitDrawings > 0 && <p className="was">Нет своих файлов под рукой?{" "}
+      <button className="link" type="button" disabled={busy} onClick={() => run(() => onCreate("Комплект задания хакатона"))}>
+        Открыть комплект задания</button> — {kitDrawings} чертежа, оборудование и склад из папки «Приложение к заданию».</p>}
     {projects.length > 0 && <>
       <h2 className="section-title">Открыть проект</h2>
       <div className="cards">{projects.map(p => <button className="pcard" type="button" key={p.id} onClick={() => onOpen(p.id)}>
@@ -38,6 +72,47 @@ export function StartView({projects, onCreate, onOpen, toast}) {
       </button>)}</div>
     </>}
   </div></div>;
+}
+
+/** Файлы проекта: что программа распознала, добавить и убрать файлы. */
+export function FilesView({ov, onChanged, onOpen, toast}) {
+  const pid = ov.project.id;
+  const [data, setData] = useState(null);
+  const [ask, setAsk] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const load = () => get(`/api/ws/projects/${pid}/files`).then(setData).catch(e => toast(e.message, true));
+  useEffect(() => { load(); }, [pid, ov.project.updated]);
+  const add = async files => {
+    setBusy(true);
+    try {
+      const r = await upload(`/api/ws/projects/${pid}/files`, files);
+      setData(r); onChanged();
+      if (r.refused.length) toast(r.refused.map(x => `${x.name}: ${x.why}`).join(" "), true);
+      else toast(`Загружено файлов: ${r.saved.length}. Новые детали появились слева — нажмите «Посчитать все детали».`);
+    } catch (e) { toast(e.message, true); } finally { setBusy(false); }
+  };
+  const remove = f => setAsk({
+    text: `Убрать «${f.name}» из проекта? ` + (f.role === "Чертёж" ? "Деталь по этому чертежу и все её шаги будут удалены." :
+      f.role === "Каталог оборудования" || f.role === "Склад инструмента" ? "Справочник будет перечитан без этого файла, ручные правки в нём пропадут." : "Файл больше не будет учитываться."),
+    yes: "Убрать", go: async () => { try { setData(await del(`/api/ws/projects/${pid}/files/${f.id}`)); onChanged(); } catch (e) { toast(e.message, true); } }});
+  const files = data?.files || [];
+  return <div className="page">
+    <div className="part-head"><h1>Файлы проекта</h1><span className="sub">{files.length ? `${files.length} ${plural(files.length, "файл", "файла", "файлов")}` : ""}</span></div>
+    <p className="lead">Роль файла программа определяет по содержимому, а не по имени. Если файл с таким именем уже есть, он заменяется.</p>
+    <Drop onFiles={add} busy={busy} label={busy ? "Загружаю и распознаю…" : "Добавить файлы в проект"}/>
+    {data && !data.own && <p className="was">Это старый проект: он читает общую папку комплекта. Новые файлы сюда добавить нельзя — создайте новый проект.</p>}
+    {data?.warnings?.length > 0 && <div className="notes">{data.warnings.map((w, i) => <p key={i}>{w}</p>)}</div>}
+    {!data ? <p className="was">Читаю файлы…</p> : files.length === 0 ? <p className="was">Файлов пока нет.</p> :
+      <table className="tbl files"><thead><tr><th>Файл</th><th>Распознан как</th><th>Что даёт</th><th className="numc">Размер</th><th/></tr></thead>
+        <tbody>{files.map(f => <tr key={f.id}>
+          <td><Icon name={ROLE[f.role] || "file"}/> {/\.pdf$/i.test(f.name) ? <button className="link" type="button" onClick={() => onOpen(f)}>{f.name}</button> : f.name}</td>
+          <td>{f.role && !/^[a-z]+$/.test(f.role) ? f.role : "не распознан"}{f.status !== "прочитан" && <div className="was">{f.status}</div>}</td>
+          <td className="was">{ROLE_HINT[f.role] || "справочно"}</td>
+          <td className="numc">{kb(f.size)}</td>
+          <td className="numc">{data.own && <button className="btn small ghost" type="button" aria-label={"Убрать " + f.name} onClick={() => remove(f)}><Icon name="trash"/></button>}</td>
+        </tr>)}</tbody></table>}
+    {ask && <Confirm text={ask.text} yes={ask.yes} onYes={ask.go} onClose={() => setAsk(null)}/>}
+  </div>;
 }
 
 export function Overview({ov, onOpenStep, onRunAll, running, onOpen}) {
@@ -139,11 +214,11 @@ export function NormsView() {
   </div>;
 }
 
-export function DrawingView({tab}) {
-  const url = `${API}/source/${tab.part}#page=${tab.page || 1}`;
+export function DrawingView({tab, pid}) {
+  const url = (pid ? `${API}/ws/projects/${pid}/files/${tab.part}` : `${API}/source/${tab.part}`) + `#page=${tab.page || 1}`;
   return <div className="pdf">
     <div className="bar"><Icon name="pdf"/><span>{tab.file}{tab.page ? ` · лист ${tab.page}` : ""}</span>{tab.excerpt && <span className="was">«{tab.excerpt}»</span>}
-      <span className="spacer"/><a href={url} target="_blank" rel="noreferrer">Открыть в новой вкладке ↗</a></div>
+      <span className="spacer"/><a href={url} target="_blank" rel="noreferrer">Открыть в новой вкладке</a></div>
     <iframe title={"Чертёж " + tab.file} src={url}/>
   </div>;
 }

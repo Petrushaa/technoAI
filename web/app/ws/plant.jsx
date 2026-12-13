@@ -31,7 +31,7 @@ function Qty({item, path, onDone, toast, integer}) {
   </span>;
 }
 
-function Confirm({text, yes, onYes, onClose}) {
+export function Confirm({text, yes, onYes, onClose}) {
   return <div className="veil" role="dialog" aria-modal="true" onClick={onClose}>
     <div className="confirm-box" onClick={e => e.stopPropagation()}>
       <p>{text}</p>

@@ -72,6 +72,26 @@ def file_digest(p):
 def get_id(path):
     return sha256(path.name.encode("utf-8")).hexdigest()[:20]
 
+EQUIPMENT_WORDS=re.compile(r"Участки основного производства|Оборудование применяемое для|перечень оборудования|"
+                           r"оборудование (?:предприятия|цеха|завода)|станочный парк|ведомость оборудования",re.I)
+
+def is_equipment_catalog(name, pages):
+    """Каталог оборудования, а не чертёж: по заголовку, имени файла или плотности слов «станок»/«модель»."""
+    first=" ".join(pages[:2])
+    if EQUIPMENT_WORDS.search(first): return True
+    if re.search(r"оборуд|станк|станоч|equipment|machines",name,re.I): return True
+    machines=len(re.findall(r"станок|станки|станков",first,re.I))
+    return machines>=6 and bool(re.search(r"модел|кол-?во|количеств",first,re.I))
+
+def _stock_columns(rows):
+    """Найти колонки «наименование» и «количество/остаток» по шапке; иначе A и B."""
+    for num,cells in rows[:40]:
+        name_col=next((k for k,v in cells.items() if re.search(r"наименован|номенклатур|инструмент",v,re.I)),None)
+        qty_col=next((k for k,v in cells.items() if re.search(r"остат|кол-?во|количеств|наличи",v,re.I)),None)
+        if name_col and qty_col and name_col!=qty_col:
+            return name_col,qty_col,num
+    return "A","B",0
+
 def xlsx_stock(file):
     with ZipFile(file) as z:
         if sum(x.file_size for x in z.infolist())>45*1024*1024:
@@ -91,6 +111,7 @@ def xlsx_stock(file):
             if target not in z.namelist() or not target.startswith("xl/worksheets/"):
                 continue
             root=ET.fromstring(z.read(target))
+            table=[]
             for row in root.findall(".//"+OFFICE+"row"):
                 num=int(row.get("r","0"))
                 cells={}
@@ -103,15 +124,20 @@ def xlsx_stock(file):
                     elif c.get("t")=="inlineStr":
                         v="".join(t.text or "" for t in c.iter(OFFICE+"t"))
                     cells[letter[0]]=v.strip()
-                a,b=cells.get("A",""),cells.get("B","")
-                if "Период:" in a:
-                    date=re.search(r"\d{2}\.\d{2}\.\d{4}",a)
+                table.append((num,cells))
+            name_col,qty_col,header=_stock_columns(table)
+            for num,cells in table:
+                line=" ".join(cells.values())
+                if not stock_date and re.search(r"Период:|по состоянию на|остатки на|дата",line,re.I):
+                    date=re.search(r"\d{2}\.\d{2}\.\d{4}",line)
                     if date: stock_date=date[0]
+                if num<=header: continue
+                a,b=cells.get(name_col,""),cells.get(qty_col,"")
                 if not a or re.match(r"^(итог|всего|склад(?:\s|$))",a,re.I): continue
-                try: qty=float(b.replace(",","."))
+                try: qty=float(b.replace(",",".").replace("\xa0","").replace(" ",""))
                 except ValueError: continue
                 if not (-1e12<qty<1e12): continue
-                result.append({"name":a,"quantity":qty,"sheet":sheet.get("name"),"row":num})
+                result.append({"name":a,"quantity":qty,"sheet":sheet.get("name"),"row":num,"column":name_col})
     return stock_date,result
 
 @lru_cache(maxsize=3)
@@ -142,7 +168,7 @@ def load_snapshot(records):
                 if size>TECH_PDF: raise ValueError("PDF превышает локальный лимит")
                 fragments=[]
                 head=read_pdf(str(p),fragments=fragments)
-                if re.search(r"Участки основного производства|Оборудование применяемое для",head[0],re.I):
+                if is_equipment_catalog(p.name, head):
                     info["role"]="Каталог оборудования"
                     pages=read_pdf(str(p),layout=True)
                     for i,t in enumerate(pages,1):
@@ -169,9 +195,19 @@ def load_snapshot(records):
                 info["status"]="формат не поддержан"
         except Exception as exc:
             info["status"]="не прочитан"
-            warnings.append(f"{p.name}: не удалось прочитать ({type(exc).__name__}).")
+            why={"BadZipFile":"файл повреждён или это не настоящий XLSX/DOCX","PdfReadError":"PDF повреждён",
+                 "KeyError":"в файле нет ожидаемых листов"}.get(type(exc).__name__, type(exc).__name__)
+            warnings.append(f"{p.name}: не удалось прочитать — {why}.")
             versions.append((p.name,"error",mtime,size))
     return {"files":files,"drawings":drawings,"task":task,"equipment":equipment,"stock":stock,"warnings":warnings,"curated":curated,"source_version":sha256(repr(versions).encode("utf-8")).hexdigest()}
+
+@lru_cache(maxsize=16)
+def load_cached(records):
+    return load_snapshot(records)
+
+def bundle_of(folder):
+    """Комплект из любой папки: файлы распознаются по содержимому, а не по именам."""
+    return load_cached(snapshot(Path(folder)))
 
 def bundle():
     return load_snapshot(snapshot())

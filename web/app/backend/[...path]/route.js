@@ -4,7 +4,7 @@ export const dynamic="force-dynamic";
 const families=new Set(["health","project","drawings","source","stock","calc","reference","ws","plant"]);
 const receive=["content-type","content-disposition","content-length","content-range","accept-ranges","cache-control","x-content-type-options"];
 const send=["content-type","origin","range","if-range"];
-const limit=24*1024*1024+131072;
+const single=24*1024*1024+131072, multi=96*1024*1024;
 async function proxy(request,{params}){
   const {path}=await params;
   if(!Array.isArray(path)||!families.has(path[0])||path.length>9||
@@ -16,7 +16,10 @@ async function proxy(request,{params}){
   url.search=new URL(request.url).search;
   const headers=new Headers();
   for(const key of send)if(request.headers.has(key)) headers.set(key,request.headers.get(key));
-  const options={method:request.method,headers,cache:"no-store",redirect:"error",signal:AbortSignal.timeout(60000)};
+  // Загрузка нескольких файлов проекта — общий лимит больше, чем у одного PDF.
+  const many=path[0]==="ws"&&path[1]==="projects"&&(path[2]==="upload"||(path.length===4&&path[3]==="files"));
+  const limit=many?multi:single;
+  const options={method:request.method,headers,cache:"no-store",redirect:"error",signal:AbortSignal.timeout(180000)};
   try{
     if(request.method!=="GET"&&request.method!=="HEAD"){
       const length=request.headers.get("content-length");

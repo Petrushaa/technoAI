@@ -19,7 +19,7 @@ import uuid
 
 from .engine import analyze_drawing
 from .plant_store import fits, KIND_LABEL, PlantStore
-from . import sources
+from . import sources, ai_draft
 
 # Проект, с которым сейчас идёт работа: от него зависят файлы, детали и данные завода.
 _PID = ContextVar("technoai_project", default=None)
@@ -188,7 +188,8 @@ class Workspace:
             return self._kit_plant
         if pid not in self._plants:
             self._plants[pid] = PlantStore(self.project_dir(pid) / "plant.sqlite3",
-                                           lambda: self.bundle_for(pid), folder=self.files_dir(pid))
+                                           lambda: self.bundle_for(pid), folder=self.files_dir(pid),
+                                           machine_fallback=self._kit_plant)
         return self._plants[pid]
 
     @property
@@ -226,7 +227,13 @@ class Workspace:
             if ext == ".pdf" and not body.startswith(b"%PDF"):
                 refused.append({"name": name, "why": "Это не PDF."})
                 continue
-            (folder / name).write_bytes(body)
+            path = folder / name
+            old_file = next((f for f in before["files"] if f["name"] == name), None)
+            if old_file and path.is_file() and path.read_bytes() != body:
+                st = self.state(pid, old_file["id"])
+                if st.pop("drawing_vision", None) is not None:
+                    self.save(pid, old_file["id"], st)
+            path.write_bytes(body)
             saved.append(name)
         self._refresh_plant(pid, before)
         self.touch_project(pid)
@@ -419,6 +426,9 @@ class Workspace:
                         and prev.get("auto_value") is not None:
                     keep["recheck"] = "Программа теперь предлагает другое значение: " + str(f["value"])
                 keep["auto_value"] = prev.get("auto_value", f["value"])
+                if prev.get("ai_draft"):
+                    keep["ai_draft"] = prev["ai_draft"]
+                    keep["source"] = prev["source"]
                 merged[f["id"]] = keep
             else:
                 if prev and prev["status"] == "confirmed" and f.get("derived") and prev["value"] == f["value"] \
@@ -635,7 +645,7 @@ class Workspace:
                       best and best["source"], kind="tool", op=op["id"], required=True, options=cands,
                       reason=None if best else "На складе нет подходящего инструмента с остатком больше нуля.")
             if best:
-                date = (data.get("stock") or {}).get("date")
+                date = (best.get("source") or {}).get("date")
                 why = f'по данным склада {best["quantity"]} {best.get("unit") or "шт"}'
                 why += f" на {date}" if date else "; дата остатков не установлена"
                 why += "; пригодность для конкретного перехода не подтверждена"
@@ -695,8 +705,8 @@ class Workspace:
     # Шаг 7 — окончательный маршрут
     def _step7(self, pid, part, d, data, facts, ptype, params, st):
         out = []
-        machines = {m["key"]: m for m in self.plant.all("machine", include_deleted=True)}
-        stock = {s["key"]: s for s in self.plant.all("stock", include_deleted=True)}
+        machines = {m["key"]: m for m in self.plant.all("machine")}
+        stock = {s["key"]: s for s in self.plant.all("stock")}
         for op in self.operations(pid, part, st):
             o = op["id"]
             mk, tk = self.selection(st, 3, o), self.selection(st, 5, o)
@@ -724,7 +734,8 @@ class Workspace:
                 entry = st["steps"].get(str(n), {}).get("fields", {}).get(f"{o}:{key}", {})
                 if entry.get("value") in (None, "") or entry.get("status") != "confirmed" or entry.get("provisional"):
                     blockers.append(label)
-            if (m and (not m.get("available") or not m.get("quantity"))) or (t and not t.get("quantity")):
+            if (mk and (not m or not m.get("available") or not m.get("quantity"))) or \
+                    (tk and (not t or not t.get("quantity"))):
                 blockers.append("доступность станка или инструмента")
             f.update(derived=True, provisional=bool(blockers), blockers=blockers,
                      input_sig=[line, blockers])
@@ -735,6 +746,8 @@ class Workspace:
                           "tool": t and {"key": t["key"], "name": t["name"], "quantity": t.get("quantity")},
                           "modes": modes}
             out.append(f)
+            out.append(field(f"{o}:instruction", f'{op["number"]} Содержание перехода', None, kind="text", op=o,
+                             reason="Опишите переход или запросите черновик ИИ. Сверьте его с предыдущими этапами."))
         return out
 
     # Шаг 8 — норма времени
@@ -749,13 +762,18 @@ class Workspace:
             to = L * i / (n_ * s_) if all(x is not None and math.isfinite(x) and x > 0
                                          for x in (L, i, n_, s_)) else None
             previous_to = st["steps"].get("8", {}).get("fields", {}).get(f"{o}:to", {})
-            manual_to = previous_to.get("derived") is False and previous_to.get("status") in ("edited", "confirmed")
+            manual_to = previous_to.get("derived") is False and previous_to.get("status") in ("edited", "confirmed", "agent")
             to_val = num(previous_to.get("value")) if manual_to else None
             basis = (("actual_rpm" if rpm_field.get("n_used_source") == "actual" else "calculated_rpm")
                      if to is not None else ("manual_time" if to_val is not None else None))
             time_sig = [basis, L, i, n_, s_, to_val,
                         rpm_field.get("note") if basis == "actual_rpm" else previous_to.get("note") if manual_to else None]
-            provisional = basis == "calculated_rpm"
+            rough_mode = any(
+                st["steps"].get("6", {}).get("fields", {}).get(f"{o}:{k}", {}).get("status") == "agent"
+                for k in ("d", "l", "i", "s", "v")
+            )
+            rough_to = basis == "manual_time" and previous_to.get("status") == "agent"
+            provisional = basis == "calculated_rpm" or rough_mode or rough_to
             to_f = field(f"{o}:to", f"{nn} Основное время То", fmt(to, 3), "мин",
                          src(None, "расчёт по режимам шага 6") if to else None, op=o, formula="То = L·i / (n·S)",
                          reason="Посчитается из L, i, n, S шага 6, или введите вручную (для нережущих операций — время по карте)."
@@ -774,7 +792,12 @@ class Workspace:
             f = field(f"{o}:tsht", f"{nn} Штучное время Тшт", fmt(tsht, 2), "мин", src(None, "расчёт") if tsht else None,
                       op=o, formula="Тшт = (То + Тв) · (1 + а/100)", required=True,
                       reason="Посчитается, когда заданы То, Тв и а.")
-            f.update(derived=True, time_basis=basis, input_sig=[*time_sig, tv, a], provisional=provisional)
+            rough_additions = any(
+                st["steps"].get("8", {}).get("fields", {}).get(f"{o}:{k}", {}).get("status") == "agent"
+                for k in ("tv", "a")
+            )
+            f.update(derived=True, time_basis=basis, input_sig=[*time_sig, tv, a],
+                     provisional=provisional or rough_additions)
             out.append(f)
             out.append(field(f"{o}:tpz", f"{nn} Подготовительно-заключительное Тпз", None, "мин на партию", None, op=o,
                              required=True, reason=NO_TABLE))
@@ -813,6 +836,8 @@ class Workspace:
             f["status"] = "edited" if f["value"] is not None else "empty"
             f["note"] = note
             f.pop("recheck", None)
+            if f.pop("ai_draft", None):
+                f["source"] = None
             if f.get("derived"):
                 f["derived"] = False
         step["updated_at"] = now()
@@ -849,8 +874,9 @@ class Workspace:
         if not fids:
             step["confirmed_at"] = now()
         self.save(pid, part, st)
-        if n in (3, 4, 5, 6) and "7" in st["steps"]:
-            return self.compute(pid, part, 7, st)
+        for target in ({3: (7,), 4: (7,), 5: (7,), 6: (7, 8), 8: (8,)}.get(n, ())):
+            if str(target) in st["steps"]:
+                st = self.compute(pid, part, target, st)
         return st
 
     def accept_proposal(self, pid, part, n, fid):
@@ -1046,7 +1072,94 @@ class Workspace:
                 "step": {"n": n, "title": STEP_TITLE[n], **status,
                          "computed_at": s and s.get("computed_at"), "confirmed_at": s and s.get("confirmed_at")},
                 "fields": fields, "operations": self.operations(pid, part, st),
-                "remarks": (s or {}).get("remarks") or []}
+                "remarks": (s or {}).get("remarks") or [],
+                "drawing_vision": st.get("drawing_vision") if n in (1, 2) else None}
+
+    def save_drawing_vision(self, pid, part, result, model, document_hash):
+        path = self.file_path(pid, part)
+        if sha256(path.read_bytes()).hexdigest() != document_hash:
+            raise ValueError("Чертёж заменён во время распознавания. Повторите запрос.")
+        st = self.state(pid, part)
+        st["drawing_vision"] = {**result, "model": model, "document_hash": document_hash}
+        self.save(pid, part, st)
+
+    def draft_packet(self, pid, part, n):
+        if n not in ai_draft.TASKS:
+            raise ValueError("На этом этапе ИИ-черновик не поддерживается.")
+        view = self.step_view(pid, part, n)
+        if view["step"]["state"] == "new":
+            raise ValueError("Сначала посчитайте этап.")
+        st = self.state(pid, part)
+        d, _, facts, _ = self.part_info(pid, part)
+        packet = self.agent_packet(pid, part, n)
+        pdf = st.get("drawing_vision") or {}
+        context = {}
+        for step in (1, 3, 4, 5, 6, 7, 8):
+            if step >= n:
+                break
+            context[str(step)] = [
+                {"id": f["id"], "status": f["status"],
+                 "value": next((o["label"] for o in (f.get("options") or []) if isinstance(o, dict)
+                                and o.get("key") == f["value"]), f["value"]),
+                 "unit": f["unit"]}
+                for f in st["steps"].get(str(step), {}).get("fields", {}).values()
+                if f["value"] not in (None, "")
+            ][:180]
+        data = packet["data"]
+        data.update(eligible=[f["id"] for f in view["fields"] if ai_draft.eligible(n, f)],
+                    operations=view["operations"],
+                    source_text="\n".join(str(p or "") for p in (d.get("pages") or []))[:12000],
+                    drawing_marks=pdf.get("fields", [])[:60], prior_fields=context,
+                    batch=self.project_row(pid)["params"].get("batch"))
+        packet.update(mode="engineering_draft", task=ai_draft.TASKS[n],
+                      rules=["Пустой результат допустим: не заполняй поле без оснований. "
+                             "Значения только из eligible; числа — в единицах поля. "
+                             "В basis укажи источник или явное допущение и что сверить. "
+                             "Не подставляй коэффициент загрузки в нормы времени. "
+                             "Не выдавай предположения за нормативы, не утверждай маршрут."],
+                      fingerprint=sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode()).hexdigest())
+        return packet
+
+    def apply_draft(self, pid, part, n, reply, model, fingerprint):
+        if not isinstance(reply, dict):
+            raise ValueError("Ответ ИИ не является объектом.")
+        estimates, remarks = reply.get("estimates"), reply.get("remarks")
+        if not isinstance(estimates, list) or not isinstance(remarks, list):
+            raise ValueError("Ответ ИИ не содержит списков estimates и remarks.")
+        if self.draft_packet(pid, part, n)["fingerprint"] != fingerprint:
+            raise ValueError("Данные изменились во время запроса. Запустите черновик заново.")
+        st = self.state(pid, part)
+        step = st["steps"][str(n)]
+        applied, rejected = [], []
+        for item in estimates[:150]:
+            if not isinstance(item, dict):
+                continue
+            fid = item.get("field")
+            f = step["fields"].get(fid) if isinstance(fid, str) else None
+            basis = item.get("basis")
+            value = ai_draft.proposal_value(f, item.get("value")) if f and ai_draft.eligible(n, f) else None
+            if value is None or not isinstance(basis, str) or not basis.strip():
+                rejected.append({"item": item, "why": "Поле заполнено, недоступно для оценки или нет обоснования."})
+                continue
+            basis = basis.strip()[:500]
+            f.update(value=value, reason=None, status="agent", derived=False, note=basis,
+                     ai_draft={"basis": basis, "model": model},
+                     source=src(None, "Оценка ИИ, не норматив", basis))
+            applied.append(fid)
+        notes = []
+        for item in remarks[:60]:
+            if isinstance(item, dict) and isinstance(item.get("field"), str) and item["field"] in step["fields"] \
+                    and isinstance(item.get("text"), str) and item["text"].strip():
+                notes.append({"field": item["field"], "text": item["text"].strip()[:800], "by": "agent"})
+        step["remarks"] = notes
+        step["confirmed_at"] = None if applied else step.get("confirmed_at")
+        step["updated_at"] = now()
+        self.save(pid, part, st)
+        if applied:
+            for target in {4: (7,), 6: (6, 7, 8), 8: (8,)}.get(n, ()):
+                if str(target) in st["steps"]:
+                    st = self.compute(pid, part, target, st)
+        return {"applied": applied, "rejected": rejected}
 
     # ---------- пакет для агента ----------
     def agent_packet(self, pid, part, n):
@@ -1103,5 +1216,5 @@ class Workspace:
 for _name in ("project_row", "set_params", "delete_project", "rename", "state", "save", "touch", "part_info",
               "operations", "compute", "run_all", "set_value", "skip", "confirm", "accept_proposal", "set_ops",
               "apply_agent", "overview", "step_view", "agent_packet", "agent_reply", "files", "add_files",
-              "remove_file", "file_path", "part_ids"):
+              "remove_file", "file_path", "part_ids", "draft_packet", "apply_draft", "save_drawing_vision"):
     setattr(Workspace, _name, scoped(getattr(Workspace, _name)))

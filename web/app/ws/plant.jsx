@@ -1,7 +1,7 @@
 "use client";
 import {useEffect, useRef, useState} from "react";
 import Icon from "./icons";
-import {get, post, patch, del, fmt} from "../api.mjs";
+import {get, post, patch, del, fmt, upload} from "../api.mjs";
 
 function useDebounced(value, ms = 180) {
   const [v, setV] = useState(value);
@@ -47,31 +47,66 @@ export function StockView({toast, onChanged}) {
   const [kind, setKind] = useState("");
   const [inStock, setInStock] = useState(false);
   const [edited, setEdited] = useState(false);
-  const [limit, setLimit] = useState(100);
   const [data, setData] = useState(null);
   const [adding, setAdding] = useState(false);
   const [ask, setAsk] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
   const dq = useDebounced(q);
   const searchRef = useRef(null);
-  const load = () => {
-    const p = new URLSearchParams({q: dq, kind, limit: String(limit)});
+  const fileRef = useRef(null);
+  const pending = useRef(0);
+  const load = async (offset = 0) => {
+    const request = ++pending.current;
+    setLoading(true);
+    const p = new URLSearchParams({q: dq, kind, limit: "100", offset: String(offset)});
     if (inStock) p.set("in_stock", "true");
     if (edited) p.set("edited", "true");
-    return get("/api/plant/stock?" + p).then(setData).catch(e => toast(e.message, true));
+    try {
+      const next = await get("/api/plant/stock?" + p);
+      if (request === pending.current) setData(old => offset && old ? {...next, items: [...old.items, ...next.items]} : next);
+    } catch (e) {
+      if (request === pending.current) toast(e.message, true);
+    } finally {
+      if (request === pending.current) setLoading(false);
+    }
   };
-  useEffect(() => { load(); }, [dq, kind, inStock, edited, limit]);
+  useEffect(() => { load(); return () => { ++pending.current; }; }, [dq, kind, inStock, edited]);
   useEffect(() => { searchRef.current?.focus(); }, []);
   const changed = () => { load(); onChanged(); };
-  const meta = () => get("/api/plant/stock?limit=1").then(r => setData(d => d && {...d, meta: r.meta})).catch(() => {});
-  const replace = item => { setData(d => ({...d, items: d.items.map(x => x.key === item.key ? item : x)})); meta(); onChanged(); };
+  const replace = item => {
+    setData(d => d && {...d, items: d.items.map(x => x.key === item.key ? item : x)});
+    if (inStock || edited) load();
+    else get("/api/plant/stock?limit=1").then(r => setData(d => d && {...d, meta: r.meta})).catch(() => {});
+    onChanged();
+  };
   const undo = async () => { try { await post("/api/plant/stock/undo"); toast("Последнее изменение отменено."); changed(); } catch (e) { toast(e.message, true); } };
+  const importFile = (file, replace = false) => async () => {
+    setBusy(true);
+    try {
+      const result = await upload("/api/plant/stock/import", [file], {replace: String(replace)});
+      toast(`Загружено позиций: ${fmt(result.rows)}. ${result.date ? "Остатки на " + result.date + "." : "Дата остатков не указана."}`);
+      changed();
+    } catch (e) { toast(e.message, true); }
+    finally { setBusy(false); }
+  };
+  const selectFile = e => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (data?.total || data?.meta?.edited) setAsk({
+      text: `Заменить склад этого проекта файлом «${file.name}»? Текущие складские позиции и ручные правки будут заменены. Другие проекты не изменятся.`,
+      yes: "Заменить склад", go: importFile(file, true),
+    });
+    else importFile(file)();
+  };
 
   return <div className="page wide">
     <div className="part-head"><h1>Склад инструмента</h1>
-      <span className="sub">{data?.meta?.source} · изменено в программе: {data?.meta?.edited ?? 0}</span></div>
+      <span className="sub">{data?.meta?.source || "Файл склада не загружен"} · изменено в программе: {data?.meta?.edited ?? 0}</span></div>
     <div className="toolbar">
       <label className="search"><Icon name="search"/><span className="sr">Поиск по складу</span>
-        <input ref={searchRef} value={q} onChange={e => { setQ(e.target.value); setLimit(100); }} placeholder="Например: метчик M12, сверло 10, Т15К6"/>
+        <input ref={searchRef} value={q} onChange={e => setQ(e.target.value)} placeholder="Например: метчик M12, сверло 10, Т15К6"/>
         {q && <button className="btn small ghost" type="button" aria-label="Очистить поиск" onClick={() => setQ("")}><Icon name="x"/></button>}
       </label>
       {data && <span className="count">Найдено <b>{fmt(data.found)}</b> из {fmt(data.total)}</span>}
@@ -79,7 +114,9 @@ export function StockView({toast, onChanged}) {
       <button className="btn" type="button" onClick={undo}><Icon name="undo"/>Отменить последнее</button>
       <button className="btn" type="button" onClick={() => setAsk({text: "Вернуть весь склад как в файле? Все правки, добавленные и удалённые позиции будут отменены.", yes: "Вернуть как в файле",
         go: async () => { await post("/api/plant/stock/reset"); toast("Склад возвращён к файлу."); changed(); }})}>Вернуть всё как в файле</button>
-      <button className="btn primary" type="button" onClick={() => setAdding(true)}><Icon name="plus"/>Добавить инструмент</button>
+      <input ref={fileRef} type="file" accept=".xlsx" hidden onChange={selectFile}/>
+      <button className="btn" type="button" disabled={busy || loading} onClick={() => fileRef.current?.click()}>{busy ? "Загрузка…" : "Загрузить склад XLSX"}</button>
+      <button className="btn primary" type="button" onClick={() => setAdding(true)}><Icon name="plus"/>Добавить позицию</button>
     </div>
     <div className="chips" role="group" aria-label="Вид инструмента">
       <button type="button" className={"chip" + (!kind ? " on" : "")} aria-pressed={!kind} onClick={() => setKind("")}>Все</button>
@@ -89,8 +126,8 @@ export function StockView({toast, onChanged}) {
       <button type="button" className={"chip" + (inStock ? " on" : "")} aria-pressed={inStock} onClick={() => setInStock(v => !v)}>Только в наличии</button>
       <button type="button" className={"chip" + (edited ? " on" : "")} aria-pressed={edited} onClick={() => setEdited(v => !v)}>Только изменённые</button>
     </div>
-    {adding && <AddStock onClose={() => setAdding(false)} kinds={data?.kinds || {}} onAdded={() => { setAdding(false); changed(); toast("Инструмент добавлен."); }} toast={toast}/>}
-    {data && data.items.length === 0 && <div className="empty-state"><p>Ничего не найдено. Попробуйте часть названия или размер.</p></div>}
+    {adding && <AddStock onClose={() => setAdding(false)} kinds={data?.kinds || {}} onAdded={() => { setAdding(false); changed(); toast("Позиция добавлена."); }} toast={toast}/>}
+    {data && data.items.length === 0 && <div className="empty-state"><p>{data.total ? "Ничего не найдено. Попробуйте часть названия или размер." : "Загрузите файл «Перечень инструмента на складе.xlsx» или добавьте позицию вручную."}</p></div>}
     {data && data.items.length > 0 && <table className="tbl">
       <thead><tr><th>Наименование</th><th>Вид</th><th className="numc">Остаток</th><th>Ед.</th><th/></tr></thead>
       <tbody>{data.items.map(s => <tr key={s.key} className={s.edited || s.added ? "edited" : ""}>
@@ -107,7 +144,7 @@ export function StockView({toast, onChanged}) {
         </div></td>
       </tr>)}</tbody>
     </table>}
-    {data && data.found > data.items.length && <div className="more"><button className="btn" type="button" onClick={() => setLimit(l => l + 200)}>
+    {data && data.found > data.items.length && <div className="more"><button className="btn" type="button" disabled={loading} onClick={() => load(data.items.length)}>
       Показать ещё ({fmt(data.found - data.items.length)})</button></div>}
     {ask && <Confirm text={ask.text} yes={ask.yes} onYes={() => ask.go().catch(e => toast(e.message, true))} onClose={() => setAsk(null)}/>}
   </div>;
@@ -116,7 +153,12 @@ export function StockView({toast, onChanged}) {
 function AddStock({onClose, onAdded, kinds, toast}) {
   const [f, setF] = useState({name: "", unit: "шт", quantity: "1", kind: ""});
   const save = async () => {
-    try { await post("/api/plant/stock", {...f, quantity: Number(String(f.quantity).replace(",", ".")) || 0, kind: f.kind || null}); onAdded(); }
+    const quantity = Number(f.quantity.replace(",", "."));
+    if (!f.quantity.trim() || !Number.isFinite(quantity) || quantity < 0 || (f.unit === "шт" && !Number.isInteger(quantity))) {
+      toast("Укажите неотрицательное количество. Для штук используйте целое число.", true);
+      return;
+    }
+    try { await post("/api/plant/stock", {...f, name: f.name.trim(), quantity, kind: f.kind || null}); onAdded(); }
     catch (e) { toast(e.message, true); }
   };
   return <section className="drawer"><h3>Новая позиция склада</h3>

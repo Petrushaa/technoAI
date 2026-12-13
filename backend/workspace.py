@@ -500,8 +500,9 @@ class Workspace:
         if facts.get("nitriding"):
             out.append(field("nitriding", "Азотирование", f'глубина {facts.get("nitriding_depth") or "?"} мм', "",
                              src(d["name"], "ТТ, п. 2", None, 1, d["id"]), kind="text"))
-        if route.get("blank", {}).get("method"):
-            out.append(field("method", "Методика выбора", route["blank"]["method"], "", None, kind="text", editable=False))
+        method = (route.get("blank") or {}).get("method")
+        if method:
+            out.append(field("method", "Методика выбора", method, "", None, kind="text", editable=False))
         return out
 
     # Шаг 2 — маршрут

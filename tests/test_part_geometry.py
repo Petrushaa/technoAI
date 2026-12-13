@@ -74,10 +74,15 @@ def test_demo_pdf_prefills_without_ocr_and_keeps_confirmed_values_stale(client):
 def test_ocr_mass_never_guesses_from_number_without_title_block_evidence():
     row = {"kind": "mass", "page": 1, "confidence": "clear", "unit": "kg",
            "value": "2.03", "evidence": "Масса 2,03", "label": "Масса в основной надписи ЕСКД"}
+    context = [{"kind": kind, "value": literal, "evidence": literal, "page": 1, "confidence": "clear"}
+               for kind, literal in (("designation", "158.02.375"), ("name", "Вал"),
+                                      ("material", "Сталь 45 ГОСТ 1050-88"), ("scale", "1:1"))]
     def run(**patch):
-        return part_geometry.ocr_mass({"pages_analyzed": 1, "fields": [{**row, **patch}]})[0]
+        return part_geometry.ocr_mass({"pages_analyzed": 2, "fields": [{**row, **patch}, *context]})[0]
     assert run()["value"] == 2.03
     assert run(evidence="2,03") is None
-    assert run(label="Масса") is None
+    assert run(label="Масса")["value"] == 2.03
+    assert run(page=2) is None
     assert run(unit="g") is None
     assert run(evidence="Масса 2,30") is None
+    assert run(evidence="Масса заготовки 2,03") is None

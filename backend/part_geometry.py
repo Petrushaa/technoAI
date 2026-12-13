@@ -80,13 +80,38 @@ def ocr_material(vision):
     return next(iter(hits.values())) if len(hits) == 1 else None
 
 
-_TITLE_MASS = re.compile(r"масса\s*[:=]?\s+" + N, re.I)
+_TITLE_MASS = re.compile(r"масса(?:\s*[:=]\s*|\s+)" + N, re.I)
+_MASS_UNITS = {"kg": "кг", "кг": "кг", "g": "г", "г": "г"}
+
+
+def _eskd_title_page(rows, page):
+    """Require one coherent, legible group of title-block fields on the same page."""
+    patterns = {
+        "designation": r"[А-ЯЁA-Z0-9][А-ЯЁA-Z0-9.\- ]{2,51}",
+        "name": r"[А-ЯЁ][А-ЯЁа-яё \-]{1,60}",
+        "material": r"[А-ЯЁ][^\n]{1,95}\bГОСТ\s+\d+[-–]\d{2,4}",
+        "scale": r"\d+\s*:\s*\d+",
+    }
+    prefixes = {"designation": "обозначение", "name": "наименование", "material": "материал", "scale": "масштаб"}
+    found = {kind: set() for kind in patterns}
+    for row in rows:
+        kind = row.get("kind")
+        if kind not in patterns or row.get("page") != page or row.get("confidence") != "clear":
+            continue
+        value = " ".join(row.get("value", "").split()).casefold()
+        for line in row.get("evidence", "").splitlines():
+            literal = " ".join(line.split()).casefold()
+            literal = re.sub(r"^" + prefixes[kind] + r"(?:\s*:\s*|\s+)", "", literal)
+            if value == literal and re.fullmatch(patterns[kind], value, re.I):
+                found[kind].add(value)
+    return all(len(values) == 1 for values in found.values())
 
 
 def ocr_mass(vision):
     """Only accept matching literal evidence explicitly identifying the mass of the part."""
     candidates = {}
-    for f in vision.get("fields", []):
+    rows = vision.get("fields", [])
+    for f in rows:
         if f.get("kind") != "mass" or f.get("confidence") != "clear":
             continue
         page = f.get("page")
@@ -97,13 +122,16 @@ def ocr_mass(vision):
             literal = " ".join(line.split()).strip(" .")
             m = ROWS["mass"].fullmatch(literal)
             title_mass = (_TITLE_MASS.fullmatch(literal)
-                          if m is None and f.get("label", "").casefold() == "масса в основной надписи ескд"
+                          if m is None and f.get("label", "").casefold() in
+                          {"масса", "масса в основной надписи ескд"} and _eskd_title_page(rows, page)
                           else None)
             raw = re.fullmatch(N + r"(?:\s*(кг|kg|г|g))?", f.get("value", "").strip(), re.I)
-            unit = (f.get("unit") or (raw[2] if raw else "") or "").strip().casefold()
-            if not raw or (raw[2] and raw[2].casefold() != unit):
+            if not raw:
                 continue
-            if (m and unit == m[2].casefold() or title_mass and unit in {"кг", "kg"}):
+            unit = _MASS_UNITS.get((f.get("unit") or raw[2] or "").strip().casefold())
+            if not unit or (raw[2] and _MASS_UNITS.get(raw[2].casefold()) != unit):
+                continue
+            if (m and unit == _MASS_UNITS[m[2].casefold()] or title_mass and unit == "кг"):
                 reading = (m or title_mass)[1]
                 if _num(raw[1]) != _num(reading):
                     continue

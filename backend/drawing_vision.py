@@ -114,6 +114,27 @@ def _pages(data):
     return out, total
 
 
+_QUANTITY_KINDS = {*blank_vision.KINDS, *blank_vision.PART_KINDS, "mass"}
+_UNIT_ALIASES = {"kg": "кг", "кг": "кг", "g": "г", "г": "г", "mm": "мм", "мм": "мм"}
+
+
+def _separate_numeric_unit(row):
+    """Keep unit metadata for typed quantities; reject incompatible units."""
+    raw, unit = row["value"], row["unit"].casefold()
+    suffix = re.search(r"(?<=\d)\s*(mm|мм|cm|см|in|inch|m|м|kg|кг|mg|мг|t|т|lb|g|г)$", raw, re.I)
+    written = _UNIT_ALIASES.get(unit)
+    embedded = _UNIT_ALIASES.get(suffix[1].casefold(), suffix[1].casefold()) if suffix else None
+    permitted = {"кг", "г"} if row["kind"] == "mass" else {"мм"}
+    if ((unit and written not in permitted) or (embedded and embedded not in permitted)
+            or (written and embedded and written != embedded)):
+        row["confidence"] = "uncertain"
+        return
+    if suffix:
+        row["value"] = raw[:suffix.start()].strip()
+    if written or embedded:
+        row["unit"] = written or embedded
+
+
 def _result(data, analyzed, total, digest):
     if not isinstance(data, dict) or not isinstance(data.get("fields"), list) or not isinstance(data.get("warnings"), list):
         raise openai_agent.AgentError("Модель вернула ответ не по схеме чертежа.")
@@ -130,8 +151,10 @@ def _result(data, analyzed, total, digest):
         if row["kind"] not in KINDS or row["confidence"] not in ("clear", "uncertain"):
             continue
         row = {k: row[k].strip()[:360] if k != "page" else page for k in FIELD_TYPES}
-        if row["unit"] and re.search(r"(?<![A-Za-zА-Яа-я])" + re.escape(row["unit"]) + r"$",
-                                      row["value"], re.I):
+        if row["kind"] in _QUANTITY_KINDS:
+            _separate_numeric_unit(row)
+        elif row["unit"] and re.search(r"(?<![A-Za-zА-Яа-я])" + re.escape(row["unit"]) + r"$",
+                                       row["value"], re.I):
             row["unit"] = ""  # keep the literal callout intact
         if unreadable_pdf_text(row["evidence"]):
             row.update(evidence="Текстовая цитата не читается. Проверьте изображение листа.", confidence="uncertain")

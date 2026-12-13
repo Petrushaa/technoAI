@@ -142,10 +142,14 @@ def test_scanned_material_mass_and_envelope_remain_separate_from_blank(client, m
 
     rows = [
         row("material", "Материал", "Сталь 45 ГОСТ 1050-88", "", "Сталь 45 ГОСТ 1050-88"),
-        row("mass", "Масса в основной надписи ЕСКД", "2.03", "kg", "Масса 2.03"),
-        row("part_outer_diameter", "Наружный диаметр", "55", "mm", "Ø55"),
-        row("part_overall_length", "Полная длина", "235", "mm", "235"),
+        row("mass", "Масса", "2.03 kg", "кг", "Масса 2.03"),
+        row("part_outer_diameter", "Наружный диаметр", "55 mm", "mm", "Ø55"),
+        row("part_overall_length", "Полная длина", "235 мм", "mm", "235"),
         row("dimension", "Диаметр", "18", "mm", "Ø40h8"),
+        row("designation", "Обозначение", "158.02.375", "", "158.02.375"),
+        row("name", "Наименование", "Вал", "", "Вал"),
+        row("scale", "Масштаб", "1:1", "", "Масштаб 1:1"),
+        row("part_overall_length", "Полная длина", "90 см", "mm", "90"),
     ]
     digest = sha256(raw).hexdigest()
     def fake(path):
@@ -156,6 +160,8 @@ def test_scanned_material_mass_and_envelope_remain_separate_from_blank(client, m
     assert result.status_code == 200, result.text
     visual = result.json()["drawing_vision"]
     assert visual["fields"][4]["confidence"] == "uncertain"
+    assert visual["fields"][8]["confidence"] == "uncertain"
+    assert visual["fields"][3]["value"] == "235" and visual["fields"][3]["unit"] == "мм"
     assert any("расходится" in msg for msg in visual["warnings"])
     fields = read_fields(client, base, 1)
     assert fields["material"]["value"] == "Сталь 45 ГОСТ 1050-88"

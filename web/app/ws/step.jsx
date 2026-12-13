@@ -2,6 +2,7 @@
 import {useEffect, useRef, useState} from "react";
 import {reviewTarget, focusReviewField} from "./review-links.mjs";
 import {aiAction} from "./ai-action.mjs";
+import {readNumberEntry} from "./number-entry.mjs";
 import StepQuestion from "./step-question";
 import Icon, {Status} from "./icons";
 import {get, post, put, STEP_VERB, STEP_HINT, STATUS_WORD, fmt} from "../api.mjs";
@@ -32,8 +33,8 @@ function ocrDisplay(f) {
   const unitAlreadyThere = unit && (value.toLowerCase() === unit.toLowerCase() ||
     value.toLowerCase().endsWith(" " + unit.toLowerCase()));
   const evidence = String(f.evidence || "");
-  const noise = evidence.match(/[™¢¤¦§«»ŸœŒŠš\uFFFD]/g)?.length || 0;
-  const unreadable = noise >= 3 && noise * 5 >= evidence.replace(/\s/g, "").length;
+  const noise = evidence.match(/[™¢¤¦§«»ŸœŒŠš£€\uFFFD]/g)?.length || 0;
+  const unreadable = (noise >= 3 && noise * 7 >= evidence.replace(/\s/g, "").length) || /[“”„][™¢¤£€Ÿ¨]|[™¢¤£€Ÿ¨][“”„¨]/u.test(evidence);
   return {value: unit && !unitAlreadyThere ? value + " " + unit : value,
     evidence: unreadable ? "Текстовая цитата не читается. Проверьте изображение листа." : evidence,
     confidence: unreadable ? "uncertain" : f.confidence};
@@ -52,11 +53,13 @@ function Source({s, onOpen}) {
 function NumberInput({f, onSave, setDirty}) {
   const saved = "n_actual" in f ? f.n_actual ?? "" : f.value ?? "";
   const [v, setV] = useState(saved);
+  const [inputError, setInputError] = useState("");
   const orig = useRef(saved);
   const draft = useRef(saved);
   const pending = useRef(null);
   const mark = value => {
     draft.current = value;
+    setInputError("");
     setV(value);
     setDirty(f.id, String(value) !== String(orig.current));
   };
@@ -71,7 +74,15 @@ function NumberInput({f, onSave, setDirty}) {
   const save = () => {
     if (pending.current || String(draft.current) === String(orig.current)) return;
     const sent = draft.current;
-    const job = onSave(f.id, sent === "" ? null : sent, result => {
+    const positive = ["blank_d", "blank_l"].includes(f.id) || /:(d|l|i|s|v|n)$/.test(f.id);
+    const integer = /:i$/.test(f.id);
+    const parsed = f.kind === "number" ? readNumberEntry(sent, {positive, integer}) : {ok: true, value: sent === "" ? null : sent};
+    if (!parsed.ok) {
+      setInputError(integer ? "Введите целое число больше нуля." :
+        positive ? "Введите число больше нуля без букв и единиц." : "Введите неотрицательное число без букв и единиц.");
+      return;
+    }
+    const job = onSave(f.id, parsed.value, result => {
       const field = result?.fields?.find(x => x.id === f.id);
       if (!field) return;
       const committed = "n_actual" in field ? field.n_actual ?? "" : field.value ?? "";
@@ -98,11 +109,12 @@ function NumberInput({f, onSave, setDirty}) {
       {[...new Set([v, ...f.options])].filter(x => x !== "").map(o => <option key={o}>{o}</option>)}
     </select>;
   }
-  return <input className={"inp " + (isNum ? "num" : "text") + (v === "" ? " empty" : "")} aria-label={"n_actual" in f ? f.label.slice(0, 3) + " Фактические обороты n" : f.label}
+  return <><input className={"inp " + (isNum ? "num" : "text") + (v === "" ? " empty" : "")} aria-label={"n_actual" in f ? f.label.slice(0, 3) + " Фактические обороты n" : f.label}
     inputMode={isNum ? "decimal" : undefined} value={v}
     placeholder={"n_actual" in f ? "Введите обороты" : isNum ? "—" : "Не задано"}
-    onChange={e => mark(isNum ? e.target.value.replace(/[^0-9.,]/g, "") : e.target.value)}
-    onBlur={save} onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); if (e.key === "Escape") mark(orig.current); }}/>;
+    aria-invalid={inputError ? true : undefined} onChange={e => mark(e.target.value)}
+    onBlur={save} onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); if (e.key === "Escape") mark(orig.current); }}/>
+    {inputError && <span className="reason" role="alert">{inputError}</span>}</>;
 }
 
 function Choice({f, onSave, onAccept, onOpen}) {
@@ -349,7 +361,7 @@ export function Stepper({steps, n, onGo, label = "Этапы детали"}) {
   </ol>;
 }
 
-export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOpenSource, onEquipment, onCatalogFiles, refreshOverview, setDirty, trackSave, toast}) {
+export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOpenSource, onEquipment, onCatalogFiles, refreshOverview, setDirty, hasDirty, trackSave, toast}) {
   const base = `/api/ws/projects/${pid}/parts/${part}`;
   const [view, setView] = useState(null);
   const [busy, setBusy] = useState("");
@@ -384,7 +396,13 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
       const result = await run("save", () => post(`${base}/steps/${n}/value`, {field, value}));
       if (result) committed?.(result);
     }),
-    confirm: fields => trackSave(() => run("confirm", () => post(`${base}/steps/${n}/confirm`, {fields}))),
+    confirm: fields => trackSave(() => {
+      if (hasDirty()) {
+        toast("Сначала исправьте или отмените несохранённый ввод.", true);
+        return null;
+      }
+      return run("confirm", () => post(`${base}/steps/${n}/confirm`, {fields}));
+    }),
     skip: field => trackSave(() => run("skip", () => post(`${base}/steps/${n}/skip`, {field, reason: ""}))),
     accept: field => trackSave(() => run("accept", () => post(`${base}/steps/${n}/accept`, {field}))),
   };

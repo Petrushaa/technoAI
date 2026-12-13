@@ -4,6 +4,7 @@ import Icon, {Status} from "./icons";
 import {Confirm} from "./plant";
 import {API, get, post, patch, del, upload, fmt, kb, ACCEPT, STEP_HINT} from "../api.mjs";
 import {Stepper} from "./step";
+import {readNumberEntry} from "./number-entry.mjs";
 
 const ROLE = {"Чертёж": "pdf", "Техническое задание": "task", "Каталог оборудования": "machine", "Склад инструмента": "box", "Методика": "book"};
 
@@ -302,9 +303,10 @@ export function TaskView({ov, onChanged, toast}) {
   const [batch, setBatch] = useState(ov.params.batch ?? "");
   useEffect(() => setBatch(ov.params.batch ?? ""), [ov.params.batch]);
   const save = async () => {
-    const v = batch === "" ? null : Math.round(Number(batch));
+    const parsed = readNumberEntry(batch, {integer: true, positive: true});
+    if (!parsed.ok) { toast("Партия — целое число от 1.", true); return; }
+    const v = parsed.value;
     if (v === (ov.params.batch ?? null)) return;
-    if (v != null && !(v >= 1)) { toast("Партия — целое число от 1.", true); return; }
     try { await patch(`/api/ws/projects/${ov.project.id}`, {batch: v}); onChanged(); toast("Размер партии сохранён. Тшт-к пересчитан."); } catch (e) { toast(e.message, true); }
   };
   return <div className="page">
@@ -316,7 +318,7 @@ export function TaskView({ov, onChanged, toast}) {
       <dt><label htmlFor="batch">Размер партии, шт</label></dt>
       <dd style={{display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap"}}>
         <input id="batch" className={"inp num" + (batch === "" ? " empty" : "")} style={{maxWidth: 140}} value={batch} placeholder="не задан"
-          onChange={e => setBatch(e.target.value.replace(/\D/g, ""))} onBlur={save} onKeyDown={e => e.key === "Enter" && e.currentTarget.blur()}/>
+          onChange={e => setBatch(e.target.value)} onBlur={save} onKeyDown={e => e.key === "Enter" && e.currentTarget.blur()}/>
         <span className="reason">В ТЗ не указан. Нужен только для Тшт-к = Тшт + Тпз / партия.</span></dd>
     </dl>
     <h2 className="section-title">Текст ТЗ</h2>
@@ -325,19 +327,22 @@ export function TaskView({ov, onChanged, toast}) {
 }
 
 export function ReleaseView({ov}) {
-  const draft = ov.problems.length > 0 || ov.stats.confirmed_ops < ov.stats.ops;
+  const draft = ov.stats.release_draft ?? (ov.problems.length > 0 || ov.stats.confirmed_ops < ov.stats.ops);
+  const missingRoutes = ov.parts.filter(p => p.ops === 0);
   const base = `${API}/ws/projects/${ov.project.id}`;
   return <div className="page">
     <div className="part-head"><h1>Выпуск документов</h1></div>
     {draft && <div className="note warn" style={{marginBottom: 16}}><b>Черновик.</b> Не всё сверено: вопросов в разделе «Вопросы» — {ov.problems.length}, операций с подтверждёнными Тшт и Тпз —
-      {" "}{ov.stats.confirmed_ops} из {ov.stats.ops}. Документы выгрузятся с пометкой «Черновик, требует проверки технологом».</div>}
+      {" "}{ov.stats.confirmed_ops} из {ov.stats.ops} добавленных. Этапов сверено: {ov.stats.steps_confirmed} из {ov.stats.steps_total}.
+      {missingRoutes.length > 0 && <p>Детали без операций ({missingRoutes.length}): {missingRoutes.map(p => p.title).join(", ")}.</p>}
+      Документы выгрузятся с пометкой «Черновик, требует проверки технологом».</div>}
     <section className="action">
       <div><h2>Сводная таблица Тшт и Тпз</h2><p className="what">Все детали и операции: То, Тв, а, Тшт, Тпз, Тшт-к и статус сверки. Прямой ответ на цель ТЗ.</p></div>
       <div className="btns"><a className="btn primary big" href={`${base}/export/summary.xlsx`} download><Icon name="out"/>Скачать сводную XLSX</a></div>
     </section>
     <h2 className="section-title">XLSX по деталям</h2>
     <div className="cards">{ov.parts.map(p => <div className="pcard" key={p.id}>
-      <span className="t">{p.title}<small>сверено {p.done} из 8</small></span>
+      <span className="t">{p.title}<small>сверено {p.done} из 8 · {p.ops === 0 ? "нет операций" : "с нормами " + (p.confirmed_ops ?? 0) + " из " + (p.ops ?? 0)}</small></span>
       <a className="btn" href={`${base}/parts/${p.id}/export.xlsx`} download><Icon name="out"/>Скачать XLSX</a>
     </div>)}</div>
     <h2 className="section-title">Ещё не готово</h2>

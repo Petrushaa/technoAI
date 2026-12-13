@@ -1,6 +1,7 @@
 "use client";
 import {useEffect, useRef, useState} from "react";
 import Icon from "./icons";
+import {readNumberEntry} from "./number-entry.mjs";
 import {API, get, post, patch, del, fmt, upload} from "../api.mjs";
 
 function useDebounced(value, ms = 180) {
@@ -16,16 +17,17 @@ function Qty({item, path, onDone, toast, integer}) {
     try { onDone(await post(`/api/plant/${path}/${item.key}/adjust`, {delta})); } catch (e) { toast(e.message, true); }
   };
   const save = async () => {
-    const n = v === "" ? null : Number(String(v).replace(",", "."));
+    const parsed = readNumberEntry(v, {integer});
+    if (!parsed.ok) { toast(integer ? "Количество в штуках — неотрицательное целое число." : "Количество — неотрицательное число.", true); setV(item.quantity ?? ""); return; }
+    const n = parsed.value;
     if (n === item.quantity) return;
-    if (n != null && (Number.isNaN(n) || n < 0)) { toast("Количество — неотрицательное число.", true); setV(item.quantity ?? ""); return; }
-    try { onDone(await patch(`/api/plant/${path}/${item.key}`, {quantity: integer && n != null ? Math.round(n) : n})); }
+    try { onDone(await patch(`/api/plant/${path}/${item.key}`, {quantity: n})); }
     catch (e) { toast(e.message, true); }
   };
   return <span className="qty">
     <button className="btn" type="button" aria-label={"Убавить: " + (item.model || item.name)} disabled={!item.quantity} onClick={() => step(-1)}><Icon name="minus"/></button>
     <input aria-label={"Количество: " + (item.model || item.name)} inputMode="decimal" value={v}
-      onChange={e => setV(e.target.value.replace(/[^0-9.,]/g, ""))} onBlur={save}
+      onChange={e => setV(e.target.value)} onBlur={save}
       onKeyDown={e => e.key === "Enter" && e.currentTarget.blur()}/>
     <button className="btn" type="button" aria-label={"Добавить: " + (item.model || item.name)} onClick={() => step(1)}><Icon name="plus"/></button>
   </span>;
@@ -215,8 +217,10 @@ export function MachinesView({toast, onChanged, onOpenSource}) {
     const p = new URLSearchParams({q: dq, section, kind});
     if (cnc) p.set("cnc", "true");
     if (working) p.set("working", "true");
-    if (dd) p.set("diameter", dd.replace(",", "."));
-    if (dl) p.set("length", dl.replace(",", "."));
+    const diameter = readNumberEntry(dd, {positive: true}), length = readNumberEntry(dl, {positive: true});
+    if (!diameter.ok || !length.ok) return Promise.resolve();
+    if (diameter.value != null) p.set("diameter", diameter.value);
+    if (length.value != null) p.set("length", length.value);
     return get("/api/plant/machines?" + p).then(setData).catch(e => toast(e.message, true));
   };
   useEffect(() => { load(); }, [dq, section, kind, cnc, working, dd, dl]);
@@ -252,11 +256,13 @@ export function MachinesView({toast, onChanged, onOpenSource}) {
       <button type="button" className={"chip" + (cnc ? " on" : "")} aria-pressed={cnc} onClick={() => setCnc(v => !v)}>Только ЧПУ</button>
       <button type="button" className={"chip" + (working ? " on" : "")} aria-pressed={working} onClick={() => setWorking(v => !v)}>Только в работе</button>
       <span className="count" style={{marginLeft: 8}}>Поместится деталь:</span>
-      <input className="inp num" style={{width: 96}} aria-label="Диаметр детали, мм" placeholder="Ø, мм" value={dia} onChange={e => setDia(e.target.value.replace(/[^0-9.,]/g, ""))}/>
-      <input className="inp num" style={{width: 110}} aria-label="Длина детали, мм" placeholder="длина, мм" value={len} onChange={e => setLen(e.target.value.replace(/[^0-9.,]/g, ""))}/>
+      <input className="inp num" style={{width: 96}} aria-label="Диаметр детали, мм" placeholder="Ø, мм" value={dia} onChange={e => setDia(e.target.value)}/>
+      <input className="inp num" style={{width: 110}} aria-label="Длина детали, мм" placeholder="длина, мм" value={len} onChange={e => setLen(e.target.value)}/>
     </div>
     {edit && <MachineForm m={edit} kinds={data?.kinds || {}} sections={data?.sections || []} toast={toast}
       onClose={() => setEdit(null)} onSaved={m => { setEdit(null); m ? replace(m) : changed(); }}/>}
+    {(!readNumberEntry(dia, {positive: true}).ok || !readNumberEntry(len, {positive: true}).ok) &&
+      <p className="reason" role="alert">Введите положительные габариты. Новый фильтр не применён.</p>}
     {data && data.items.length === 0 && <div className="empty-state"><p>Станков с такими условиями нет.</p></div>}
     {data && data.items.length > 0 && <table className="tbl">
       <thead><tr><th>Модель</th><th>Наименование</th><th>Участок</th><th>Рабочее пространство</th><th className="numc">Кол-во</th><th>Состояние</th><th/></tr></thead>

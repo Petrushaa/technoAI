@@ -14,7 +14,7 @@ def _src(f):
 
 def _draft(ws, pid):
     ov = ws.overview(pid)
-    return ov, (ov["stats"]["confirmed_ops"] < ov["stats"]["ops"] or ov["problems"])
+    return ov, ov["stats"]["release_draft"]
 
 
 def summary_workbook(ws, pid):
@@ -39,7 +39,11 @@ def summary_workbook(ws, pid):
                          g("tsht"), g("tpz"), g("tshtk"),
                          STATUS.get((f8.get(f"{o}:tsht") or {}).get("status"), "не посчитано"),
                          STATUS.get((f8.get(f"{o}:tpz") or {}).get("status"), "не посчитано")])
-    return xlsx([("Тшт и Тпз", head + rows)])
+    coverage = [["Деталь", "Добавлено операций", "Сверено Тшт и Тпз", "Сверено этапов из 8", "Покрытие"]]
+    for part in ov["parts"]:
+        coverage.append([part["title"], part["ops"], part["confirmed_ops"], part["done"],
+                         "Нет операций" if not part["ops"] else "Требует сверки" if part["done"] < 8 or part["confirmed_ops"] < part["ops"] else "Сверено"])
+    return xlsx([("Тшт и Тпз", head + rows), ("Покрытие деталей", coverage)])
 
 
 def part_workbook(ws, pid, part):

@@ -88,3 +88,36 @@ def test_exact_question_uses_glossary_without_external_service(client, monkeypat
     assert r.status_code == 200, r.text
     assert "вспомогательное время" in r.json()["answer"]
     assert r.json()["model"] == "Справка TechnoAI"
+
+
+def test_release_labels_empty_route_in_overview_and_download(client):
+    from io import BytesIO
+    from zipfile import ZipFile
+    project, base = setup(client)
+    assert client.put(f"{base}/operations", json={"operations": []}).status_code == 200
+    ov = client.get(project).json()
+    assert ov["parts"][0]["ops"] == 0
+    assert ov["parts"][0]["confirmed_ops"] == 0
+    assert ov["stats"]["release_draft"] is True
+    z = ZipFile(BytesIO(client.get(project + "/export/summary.xlsx").content))
+    assert z.testzip() is None
+    assert "ЧЕРНОВИК" in z.read("xl/worksheets/sheet1.xml").decode()
+    assert "Покрытие деталей" in z.read("xl/workbook.xml").decode()
+    assert "Нет операций" in z.read("xl/worksheets/sheet2.xml").decode()
+
+
+def test_old_noisy_ocr_accepts_legitimate_engineering_punctuation():
+    for text in ("_¤™Ÿ¨ 45 ””— 1050-88", "“™££™ 1,23"):
+        assert drawing_vision.unreadable_pdf_text(text)
+    for text in ("Сталь 45 ГОСТ 1050-88", "«Вал» — Ø40 ±0,1 мм"):
+        assert not drawing_vision.unreadable_pdf_text(text)
+
+
+def test_api_keeps_last_valid_blank_size_on_signed_or_zero_input(client):
+    _, base = setup(client)
+    assert client.post(f"{base}/steps/1/compute").status_code == 200
+    put_value(client, base, 1, "blank_d", "45,5")
+    for value in ("-12,5", "−12.5", 0):
+        response = client.post(f"{base}/steps/1/value", json={"field": "blank_d", "value": value})
+        assert response.status_code == 422, response.text
+        assert read_fields(client, base, 1)["blank_d"]["value"] == 45.5

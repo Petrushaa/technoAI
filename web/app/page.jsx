@@ -78,6 +78,7 @@ export default function Page() {
   const [pendingNav, setPendingNav] = useState(null);
   const transitionId = useRef(0);
   const trackSave = useCallback(fn => saveQueue.current.add(fn), []);
+  const hasDirty = useCallback(() => dirty.current.size > 0, []);
   const [dirtyCount, setDirtyCount] = useState(0);
 
   const toast = useCallback((text, err = false) => {
@@ -234,7 +235,7 @@ export default function Page() {
       case "overview": return <Overview ov={ov} running={running} onRunAll={runAll} onOpenPart={openPart} onOpenStep={openStep}
         onProblems={() => go({type: "problems"})} onGo={type => go({type})}/>;
       case "problems": return <ProblemsView ov={ov} onOpenStep={openStep} onTask={() => go({type: "task"})}/>;
-      case "step": return <StepView key={[pid, view.part, view.n].join(":")} pid={pid} part={view.part} n={view.n} focus={focus} setDirty={setDirty} trackSave={trackSave} toast={toast}
+      case "step": return <StepView key={[pid, view.part, view.n].join(":")} pid={pid} part={view.part} n={view.n} focus={focus} setDirty={setDirty} hasDirty={hasDirty} trackSave={trackSave} toast={toast}
         parts={ov.parts} onPart={openPart}
         onGo={(n, field) => n === "release" ? go({type: "release"}) : openStep(view.part, n, field)}
         onOpenSource={openSource} onEquipment={() => go({type: "machines"})}

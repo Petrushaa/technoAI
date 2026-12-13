@@ -73,10 +73,11 @@ def _image_url(img):
 
 def unreadable_pdf_text(text):
     tokens = [c for c in text if not c.isspace()]
-    symbols = [c for c in tokens if c in "™¢¤¦§«»ŸœŒŠš" or c == "\ufffd"
+    symbols = [c for c in tokens if c in "™¢¤¦§«»ŸœŒŠš£€" or c == "\ufffd"
                or (ord(c) < 32 or 0xE000 <= ord(c) <= 0xF8FF)]
     # Only detect strong evidence of a broken text layer; engineering glyphs stay intact.
-    return len(symbols) >= 3 and len(symbols) * 5 >= len(tokens)
+    return (len(symbols) >= 3 and len(symbols) * 7 >= len(tokens)) or bool(
+        re.search(r'[“”„][™¢¤£€Ÿ¨]|[™¢¤£€Ÿ¨][“”„¨]', text))
 
 
 def _pages(data):

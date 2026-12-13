@@ -1223,6 +1223,7 @@ class Workspace:
                                      "text": x["text"], "kind": "recheck"})
             ops = self.operations(pid, part, st) if st["steps"] else []
             norm_fields = st["steps"].get("8", {}).get("fields", {})
+            part_confirmed_ops = 0
             for op in ops:
                 total_ops += 1
                 f = norm_fields.get(f'{op["id"]}:tsht')
@@ -1231,9 +1232,11 @@ class Workspace:
                         and (not f.get("derived") or f.get("input_sig") is not None)
                         and tp and tp["value"] is not None and tp["status"] == "confirmed"):
                     confirmed_ops += 1
+                    part_confirmed_ops += 1
             ptype = part_type(d, drawing_facts(d))
             parts.append({"id": part, "title": part_title(d), "file": d["name"], "type": ptype,
                           "type_label": "Вал" if ptype == "shaft" else "Корпус", "steps": steps,
+                          "ops": len(ops), "confirmed_ops": part_confirmed_ops,
                           "done": sum(1 for s in steps if s["state"] == "confirmed"),
                           "started": any(s["state"] != "new" for s in steps)})
         if not p["params"].get("batch"):
@@ -1247,11 +1250,15 @@ class Workspace:
                                 "field": "files", "label": "Нет чертежей",
                                 "text": "Загрузите чертежи деталей в PDF: по каждому программа построит восемь шагов.",
                                 "kind": "param"})
+        steps_total = len(parts) * len(STEPS)
+        steps_confirmed = sum(x["done"] for x in parts)
+        release_draft = (bool(problems) or total_ops != confirmed_ops or steps_confirmed != steps_total
+                         or not parts or any(not x["ops"] for x in parts))
         return {"project": {k: p[k] for k in ("id", "name", "created", "updated")}, "params": p["params"],
                 "parts": parts, "problems": problems, "files": files,
                 "stats": {"ops": total_ops, "confirmed_ops": confirmed_ops,
-                          "steps_total": len(parts) * len(STEPS),
-                          "steps_confirmed": sum(p_["done"] for p_ in parts)},
+                          "steps_total": steps_total, "steps_confirmed": steps_confirmed,
+                          "release_draft": release_draft},
                 "task": {"production": p["params"].get("production"), "load_factor": p["params"].get("load_factor"),
                          "file": p["params"].get("task_file"),
                          "paragraphs": (data.get("task") or {}).get("paragraphs", [])[:40]}}

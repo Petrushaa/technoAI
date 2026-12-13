@@ -295,8 +295,6 @@ class Workspace:
         sig = lambda d, role: [(f["name"], f.get("size")) for f in d["files"] if f.get("role") == role]
         if sig(before, "Каталог оборудования") != sig(after, "Каталог оборудования"):
             plant.reseed("machine")
-        if sig(before, "Склад инструмента") != sig(after, "Склад инструмента"):
-            plant.reseed("stock")
         self._routes.clear()
 
     def touch_project(self, pid):
@@ -516,6 +514,8 @@ class Workspace:
         step["fields"] = merged
         if n == 3:
             _, step["equipment_sig"] = self.equipment_state()
+        if n == 5:
+            step["stock_revision"] = self._kit_plant.revision("stock")
         step["order"] = [f["id"] for f in fresh]
         step["computed_at"] = now()
         step["updated_at"] = step["computed_at"]
@@ -720,7 +720,7 @@ class Workspace:
         return out
 
     # Шаг 5 — инструмент
-    def tool_candidates(self, op_id, facts, limit=12, ptype="shaft"):
+    def tool_candidates(self, op_id, facts, limit=12, ptype="shaft", stock_rows=None):
         kinds, prefer = OP_TOOLS.get(op_id, ((), ()))
         if op_id == "control":
             prefer = ("калибр-кольцо", "скоба") if ptype == "shaft" else ("калибр-пробка", "пробк")
@@ -728,7 +728,7 @@ class Workspace:
             return []
         threads = facts.get("threads") or []
         out = []
-        for s in self.plant.all("stock"):
+        for s in (self._kit_plant.all("stock") if stock_rows is None else stock_rows):
             if s.get("kind") not in kinds or not (s.get("quantity") or 0) > 0:
                 continue
             low = s["name"].lower().replace(" ", "")
@@ -746,10 +746,11 @@ class Workspace:
 
     def _step5(self, pid, part, d, data, facts, ptype, params, st):
         out = []
+        rows = self._kit_plant.all("stock")
         for op in self.operations(pid, part, st):
             if op["id"] not in OP_TOOLS:
                 continue
-            cands = self.tool_candidates(op["id"], facts, ptype=ptype)
+            cands = self.tool_candidates(op["id"], facts, ptype=ptype, stock_rows=rows)
             best = cands[0] if cands else None
             f = field(f'{op["id"]}:choice', f'{op["number"]} {op["title"]}', best["key"] if best else None, "",
                       best and best["source"], kind="tool", op=op["id"], required=True, options=cands,
@@ -816,7 +817,7 @@ class Workspace:
     def _step7(self, pid, part, d, data, facts, ptype, params, st):
         out = []
         machines = {m["key"]: m for m in self.plant.all("machine")}
-        stock = {s["key"]: s for s in self.plant.all("stock")}
+        stock = {s["key"]: s for s in self._kit_plant.all("stock")}
         for op in self.operations(pid, part, st):
             o = op["id"]
             mk, tk = self.selection(st, 3, o), self.selection(st, 5, o)
@@ -1077,7 +1078,7 @@ class Workspace:
         """Выбранный станок или инструмент пропал из справочника — шаг требует повторной сверки."""
         issues = []
         machines = {m["key"]: m for m in self.plant.all("machine")}
-        stock = {s["key"]: s for s in self.plant.all("stock")}
+        stock = {s["key"]: s for s in self._kit_plant.all("stock")}
         for n, catalog, what in ((3, machines, "станок"), (5, stock, "инструмент")):
             for fid, f in st["steps"].get(str(n), {}).get("fields", {}).items():
                 if f["kind"] not in ("machine", "tool") or not f["value"]:
@@ -1166,7 +1167,8 @@ class Workspace:
         d, data, facts, ptype = self.part_info(pid, part)
         s = st["steps"].get(str(n))
         status = self.step_status(st, n)
-        pi = [x for x in self.plant_issues(st) if x["step"] == n]
+        all_pi = self.plant_issues(st)
+        pi = [x for x in all_pi if x["step"] == n]
         if pi and status["state"] != "new":
             status = {"state": "recheck", "label": "Требует повторной сверки", "questions": len(pi), "why": pi[0]["text"]}
         fields = []
@@ -1174,7 +1176,6 @@ class Workspace:
             fields = [s["fields"][fid] for fid in s.get("order", s["fields"].keys()) if fid in s["fields"]]
             for f in fields:
                 f["plant_issue"] = next((x["text"] for x in pi if x["field"] == f["id"]), None)
-        all_pi = self.plant_issues(st)
         part_steps = []
         for k, key, title in STEPS:
             ks = self.step_status(st, k)
@@ -1183,7 +1184,8 @@ class Workspace:
                 ks = {"state": "recheck", "label": "Требует повторной сверки", "questions": len(mine), "why": mine[0]["text"]}
             part_steps.append({"n": k, "key": key, "title": title, **ks})
         equipment_count, signature = self.equipment_state() if n == 3 else (None, None)
-        return {"equipment_count": equipment_count,
+        return {"stock_stale": n == 5 and self._kit_plant.revision("stock") != (s or {}).get("stock_revision"),
+                "equipment_count": equipment_count,
                 "equipment_stale": n == 3 and signature != (s or {}).get("equipment_sig"),
                 "part": {"id": part, "title": part_title(d), "file": d["name"], "type": ptype, "facts": facts},
                 "part_steps": part_steps,

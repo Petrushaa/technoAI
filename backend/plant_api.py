@@ -14,7 +14,7 @@ PROJECT = ContextVar("plant_project", default=None)
 
 
 async def project_param(request: Request):
-    """Справочники завода свои у каждого проекта: ?project=<id>. Без него — общий комплект."""
+    """Проект выбирает каталог станков; склад общий для всех проектов."""
     PROJECT.set(request.query_params.get("project") or None)
 
 
@@ -35,6 +35,16 @@ def store():
     if STORE is None:
         raise HTTPException(503, "Справочники не инициализированы")
     return STORE
+
+
+def shared_stock():
+    if STORE is None:
+        raise HTTPException(503, "Склад не инициализирован")
+    return STORE
+
+
+def store_for(kind):
+    return shared_stock() if kind == "stock" else store()
 
 
 class MachineIn(BaseModel):
@@ -96,7 +106,7 @@ def machines(q: str = "", section: str = "", kind: str = "", cnc: bool | None = 
 @router.get("/api/plant/stock")
 def stock_list(q: str = "", kind: str = "", in_stock: bool | None = None, edited: bool | None = None,
                offset: int = 0, limit: int = 200):
-    s = store()
+    s = shared_stock()
     items = s.all("stock")
     found = filter_stock(items, q=q[:120], kind=kind, in_stock=in_stock, edited=edited)
     return {"total": len(items), "found": len(found), "items": _page(found, max(0, offset), min(limit, 1000)),
@@ -125,7 +135,7 @@ def machine_patch(key: str, body: MachineIn):
 
 @router.patch("/api/plant/stock/{key}")
 def stock_patch(key: str, body: StockIn):
-    return _guard(lambda: store().update("stock", key, body.model_dump(exclude_unset=True)))
+    return _guard(lambda: shared_stock().update("stock", key, body.model_dump(exclude_unset=True)))
 
 
 @router.post("/api/plant/machines")
@@ -139,18 +149,14 @@ def machine_add(body: MachineIn):
 def stock_add(body: StockIn):
     if not body.name or not body.name.strip():
         raise HTTPException(422, "Укажите наименование")
-    return store().add("stock", {**body.model_dump(), "name": body.name.strip()})
+    return shared_stock().add("stock", {**body.model_dump(), "name": body.name.strip()})
 
 
 @router.post("/api/plant/stock/import")
 def stock_import(files: list[UploadFile] = File(...), replace: bool = Form(False)):
-    """Заменяет только склад открытого проекта, не общий комплект."""
+    """Импортирует утверждённый оператором XLSX в общий склад."""
     from .sources import xlsx_stock
     from .workspace import UPLOAD_LIMIT, safe_name
-    from . import workspace_api
-    pid = PROJECT.get()
-    if not pid:
-        raise HTTPException(422, "Откройте проект, прежде чем импортировать склад")
     if len(files) != 1:
         raise HTTPException(422, "Выберите один файл XLSX")
     f = files[0]
@@ -168,39 +174,39 @@ def stock_import(files: list[UploadFile] = File(...), replace: bool = Form(False
         raise HTTPException(422, "Нет строк с наименованием и числовым остатком")
     if any(not 0 <= x["quantity"] <= 10_000_000 for x in entries):
         raise HTTPException(422, "В таблице есть остаток вне диапазона 0–10 000 000")
-    project_store = store()
-    if project_store is STORE:
-        raise HTTPException(409, "У этого старого проекта нет своего склада. Откройте новый проект из файлов.")
-    result = _guard(lambda: project_store.import_stock(name, date, entries, replace))
-    workspace_api.ws().touch_project(pid)
-    return result
+    return _guard(lambda: shared_stock().import_stock(name, date, entries, replace))
+
+
+@router.post("/api/plant/stock/restore-snapshot")
+def restore_stock_snapshot():
+    return _guard(lambda: shared_stock().restore_stock_snapshot())
 
 
 @router.post("/api/plant/{path_kind}/{key}/adjust")
 def adjust(path_kind: str, key: str, body: Adjust):
-    return _guard(lambda: store().adjust(_kind(path_kind), key, body.delta))
+    return _guard(lambda: store_for(_kind(path_kind)).adjust(_kind(path_kind), key, body.delta))
 
 
 @router.delete("/api/plant/{path_kind}/{key}")
 def delete(path_kind: str, key: str):
-    _guard(lambda: store().delete(_kind(path_kind), key))
+    _guard(lambda: store_for(_kind(path_kind)).delete(_kind(path_kind), key))
     return {"ok": True}
 
 
 @router.post("/api/plant/{path_kind}/{key}/reset")
 def reset_one(path_kind: str, key: str):
-    return _guard(lambda: store().reset(_kind(path_kind), key))
+    return _guard(lambda: store_for(_kind(path_kind)).reset(_kind(path_kind), key))
 
 
 @router.post("/api/plant/{path_kind}/reset")
 def reset_all(path_kind: str):
-    store().reset(_kind(path_kind))
+    store_for(_kind(path_kind)).reset(_kind(path_kind))
     return {"ok": True}
 
 
 @router.post("/api/plant/{path_kind}/undo")
 def undo(path_kind: str):
-    result = store().undo(_kind(path_kind))
+    result = store_for(_kind(path_kind)).undo(_kind(path_kind))
     if not result:
         raise HTTPException(409, "Отменять нечего")
     return result
@@ -208,4 +214,4 @@ def undo(path_kind: str):
 
 @router.get("/api/plant/{path_kind}/history")
 def history(path_kind: str, key: str | None = None):
-    return store().history(_kind(path_kind), key)
+    return store_for(_kind(path_kind)).history(_kind(path_kind), key)

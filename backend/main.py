@@ -283,11 +283,12 @@ def xlsx_export(doc_id:str):
 
 from .workflow import router as workflow_router
 from . import plant_api, workspace_api
-from .plant_store import PlantStore, SHARED_MACHINE_NAME
+from .plant_store import PlantStore, SHARED_MACHINE_NAME, SHARED_STOCK_NAME
 from .workspace import Workspace
 
 app.include_router(workflow_router)
-plant_api.STORE = PlantStore(DB, bundle, equipment_file=DB.parent / "shared-plant" / SHARED_MACHINE_NAME)
+plant_api.STORE = PlantStore(DB, bundle, equipment_file=DB.parent / "shared-plant" / SHARED_MACHINE_NAME,
+                            stock_file=Path(__file__).resolve().parents[1] / "references" / SHARED_STOCK_NAME)
 workspace_api.WS = Workspace(DB, bundle, plant_api.STORE)
 app.include_router(plant_api.router)
 app.include_router(workspace_api.router)

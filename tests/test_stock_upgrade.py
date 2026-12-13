@@ -28,7 +28,7 @@ def stock_workbook(qty=7):
     return buf.getvalue()
 
 
-def test_warehouse_import_edit_delete_reset_and_project_isolation(tmp_path, monkeypatch):
+def test_shared_warehouse_import_edit_delete_reset_across_projects(tmp_path, monkeypatch):
     db = tmp_path / "workspace.sqlite"
     empty = lambda: {"files": [], "drawings": [], "task": {}, "stock": {}}
     global_plant = PlantStore(db, empty)
@@ -53,12 +53,13 @@ def test_warehouse_import_edit_delete_reset_and_project_isolation(tmp_path, monk
         row, = items()
         assert row["name"] == "Сверло тестовое" and row["quantity"] == 7
         assert row["source"]["section"] == "Остатки!A3" and row["source"]["date"] == "15.06.2026"
-        assert session.get(url, params={"project": second}).json()["total"] == 0
-        assert session.get(url).json()["total"] == 0
-        assert session.post(url + "/import", files={"files": ("Остатки.xlsx", stock_workbook())}).status_code == 422
+        assert session.get(url, params={"project": second}).json()["items"][0]["key"] == row["key"]
+        assert session.get(url).json()["total"] == 1
+        assert session.post(url + "/import", files={"files": ("Остатки.xlsx", stock_workbook())}).status_code == 409
 
         path = url + "/" + row["key"]
         assert session.patch(path, params=project, json={"quantity": 3}).json()["quantity"] == 3
+        assert session.get(url, params={"project": second}).json()["items"][0]["quantity"] == 3
         assert session.delete(path, params=project).status_code == 200 and items() == []
         assert session.post(url + "/undo", params=project).status_code == 200 and items()[0]["quantity"] == 3
         assert session.post(url + "/undo", params=project).status_code == 200 and items()[0]["quantity"] == 7
@@ -75,6 +76,10 @@ def test_warehouse_import_edit_delete_reset_and_project_isolation(tmp_path, monk
         monkeypatch.setattr(workspace_api, "WS", Workspace(db, empty, global_plant))
         assert session.patch(path, params=project, json={"quantity": 0}).json()["quantity"] == 0
         assert session.post(url + "/reset", params=project).status_code == 200
+        assert items()[0]["quantity"] == 10
+        assert session.post(url + "/restore-snapshot").status_code == 200
+        assert items()[0]["quantity"] == 0
+        assert session.post(url + "/restore-snapshot").status_code == 200
         assert items()[0]["quantity"] == 10
 
 
@@ -111,3 +116,21 @@ def test_factory_warehouse_attachment_imports_locally(tmp_path, monkeypatch):
         assert meta["found"] > 0 and result.json()["date"] in meta["meta"]["source"]
         end = session.get("/api/plant/stock", params={**params, "offset": 1000, "limit": 100}).json()
         assert len(end["items"]) == 100
+
+def test_bundled_snapshot_backfills_existing_global_store_without_overwriting_rows(tmp_path):
+    from pathlib import Path
+    from backend.plant_store import SHARED_STOCK_NAME
+
+    source = Path(__file__).resolve().parents[1] / "references" / SHARED_STOCK_NAME
+    empty = lambda: {"files": [], "stock": {}}
+    db = tmp_path / "global.sqlite"
+    legacy = PlantStore(db, empty)
+    row = legacy.add("stock", {"name": "Уже введённая позиция QA", "quantity": 8})
+    stock = PlantStore(db, empty, stock_file=source)
+    rows = stock.all("stock")
+    assert len(rows) == 5188 and stock.get("stock", row["key"])["quantity"] == 8
+    seeded = rows[1]
+    stock.update("stock", seeded["key"], {"quantity": 0})
+    restarted = PlantStore(db, empty, stock_file=source)
+    assert len(restarted.all("stock")) == 5188
+    assert restarted.get("stock", seeded["key"])["quantity"] == 0

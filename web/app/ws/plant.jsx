@@ -97,14 +97,14 @@ export function StockView({toast, onChanged}) {
     e.target.value = "";
     if (!file) return;
     if (data?.total || data?.meta?.edited) setAsk({
-      text: `Заменить склад этого проекта файлом «${file.name}»? Текущие складские позиции и ручные правки будут заменены. Другие проекты не изменятся.`,
+      text: `Заменить общий склад файлом «${file.name}»? Изменение затронет все проекты. Предыдущий снимок можно вернуть.`,
       yes: "Заменить склад", go: importFile(file, true),
     });
     else importFile(file)();
   };
 
   return <div className="page wide">
-    <div className="part-head"><h1>Склад инструмента</h1>
+    <div className="part-head"><h1>Общий склад инструмента</h1>
       <span className="sub">{data?.meta?.source || "Файл склада не загружен"} · изменено в программе: {data?.meta?.edited ?? 0}</span></div>
     <div className="toolbar">
       <label className="search"><Icon name="search"/><span className="sr">Поиск по складу</span>
@@ -114,7 +114,14 @@ export function StockView({toast, onChanged}) {
       {data && <span className="count">Найдено <b>{fmt(data.found)}</b> из {fmt(data.total)}</span>}
       <span style={{flex: 1}}/>
       <button className="btn" type="button" onClick={undo}><Icon name="undo"/>Отменить последнее</button>
-      <button className="btn" type="button" onClick={() => setAsk({text: "Вернуть весь склад как в файле? Все правки, добавленные и удалённые позиции будут отменены.", yes: "Вернуть как в файле",
+      <button className="btn" type="button" onClick={() => setAsk({
+        text: "Восстановить предыдущий снимок склада для всех проектов?", yes: "Восстановить",
+        go: async () => {
+          try { await post("/api/plant/stock/restore-snapshot"); toast("Предыдущий склад восстановлен."); changed(); }
+          catch (e) { toast(e.message, true); }
+        }
+      })}>Восстановить предыдущий склад</button>
+      <button className="btn" type="button" onClick={() => setAsk({text: "Вернуть общий склад как в файле? Все правки, добавленные и удалённые позиции будут отменены.", yes: "Вернуть как в файле",
         go: async () => { await post("/api/plant/stock/reset"); toast("Склад возвращён к файлу."); changed(); }})}>Вернуть всё как в файле</button>
       <input ref={fileRef} type="file" accept=".xlsx" hidden onChange={selectFile}/>
       <button className="btn" type="button" disabled={busy || loading} onClick={() => fileRef.current?.click()}>{busy ? "Загрузка…" : "Загрузить склад XLSX"}</button>

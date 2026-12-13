@@ -94,12 +94,12 @@ def test_project_built_from_uploaded_files_only(client):
     stock = client.get(f"/api/plant/stock?project={pid}&q=метчик").json()
     assert stock["found"] > 0
 
-    # правка склада проекта не трогает общий справочник комплекта
+    # Правка из проекта видна в общем складе.
     item = stock["items"][0]
     client.post(f"/api/plant/stock/{item['key']}/adjust?project={pid}", json={"delta": 5})
     qty = lambda q: {s["key"]: s["quantity"] for s in client.get(f"/api/plant/stock?{q}").json()["items"]}[item["key"]]
     assert qty(f"project={pid}&q=метчик") == item["quantity"] + 5
-    assert qty("q=метчик") == item["quantity"]
+    assert qty("q=метчик") == item["quantity"] + 5
 
     ov = client.post(f"/api/ws/projects/{pid}/run").json()
     assert all(s["state"] != "new" for s in ov["parts"][0]["steps"])

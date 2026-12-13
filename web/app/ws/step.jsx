@@ -285,8 +285,8 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, onOp
   const load = async () => {
     try {
       let v = await get(`${base}/steps/${n}`);
-      if (n === 3 && v.equipment_stale && v.equipment_count > 0) {
-        v = await post(`${base}/steps/3/compute`);
+      if ((n === 3 && v.equipment_stale && v.equipment_count > 0) || (n === 5 && v.stock_stale && v.step.computed_at)) {
+        v = await post(`${base}/steps/${n}/compute`);
         refreshOverview();
       }
       setView(v); setErr("");

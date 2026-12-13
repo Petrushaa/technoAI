@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from .plant_parse import parse_equipment, KIND_LABEL, CURATED_CNC_SHA256
 
+SHARED_STOCK_NAME = "Перечень инструмента на складе.xlsx"
 SHARED_MACHINE_NAME = "Оборудование предприятия.pdf"
 SHARED_MACHINE_SOURCE = "Общий каталог оборудования (копия для проекта)"
 SHARED_PUBLISHED_SOURCE = "Общий PDF-каталог · " + SHARED_MACHINE_NAME
@@ -76,12 +77,13 @@ def now():
 
 
 class PlantStore:
-    def __init__(self, path, bundle_loader, equipment_file=None, folder=None, machine_fallback=None):
+    def __init__(self, path, bundle_loader, equipment_file=None, folder=None, machine_fallback=None, stock_file=None):
         self.path = path
         self.bundle_loader = bundle_loader
         self.equipment_file = equipment_file
         self.folder = folder          # папка с файлами проекта; None — общий комплект
         self.machine_fallback = machine_fallback
+        self.stock_file = stock_file
 
     @contextmanager
     def db(self):
@@ -100,6 +102,7 @@ class PlantStore:
                 CREATE TABLE IF NOT EXISTS plant_meta (kind TEXT PRIMARY KEY, seeded TEXT, source TEXT);
                 CREATE TABLE IF NOT EXISTS plant_import (
                     kind TEXT PRIMARY KEY, source TEXT NOT NULL, content TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS plant_stock_backup (id INTEGER PRIMARY KEY CHECK(id=1), content TEXT NOT NULL);
             """)
             yield con
             con.commit()
@@ -108,6 +111,10 @@ class PlantStore:
 
     # ---------- seeding ----------
     def _seed_rows(self, kind):
+        if kind == "stock" and self.stock_file and self.stock_file.is_file():
+            from .sources import xlsx_stock
+            date, entries = xlsx_stock(self.stock_file)
+            return self._stock_rows(self.stock_file.name, date, entries)
         data = self.bundle_loader()
         if kind == "machine":
             from . import sources
@@ -179,6 +186,33 @@ class PlantStore:
             })
         return rows, f'{file} на {date or "дату выгрузки"}'
 
+    @staticmethod
+    def _backup_stock(con):
+        snapshot = {table: [dict(row) for row in con.execute(f"SELECT * FROM {table} WHERE kind='stock'")]
+                    for table in ("plant_item", "plant_meta", "plant_import")}
+        con.execute("INSERT OR REPLACE INTO plant_stock_backup VALUES(1,?)",
+                    (json.dumps(snapshot, ensure_ascii=False),))
+
+    def restore_stock_snapshot(self):
+        with self.db() as con:
+            con.execute("BEGIN IMMEDIATE")
+            record = con.execute("SELECT content FROM plant_stock_backup WHERE id=1").fetchone()
+            if record is None:
+                raise ValueError("Нет снимка до импорта или сброса.")
+            data = json.loads(record["content"])
+            # Swap with the current snapshot, so restoring is itself reversible.
+            self._backup_stock(con)
+            for table, columns in (
+                ("plant_item", ("kind", "key", "content", "origin", "deleted", "edited", "pos")),
+                ("plant_meta", ("kind", "seeded", "source")),
+                ("plant_import", ("kind", "source", "content")),
+            ):
+                con.execute(f"DELETE FROM {table} WHERE kind='stock'")
+                con.executemany(f"INSERT INTO {table} ({','.join(columns)}) VALUES({','.join('?' for _ in columns)})",
+                                [tuple(row[c] for c in columns) for row in data[table]])
+            self._log(con, "stock", "*", "restore_snapshot", None, None)
+        return {"ok": True}
+
     def import_stock(self, name, date, entries, replace=False):
         rows, source = self._stock_rows(name, date, entries)
         if not rows:
@@ -189,6 +223,7 @@ class PlantStore:
             exists = con.execute("SELECT 1 FROM plant_item WHERE kind='stock' LIMIT 1").fetchone()
             if exists and not replace:
                 raise ValueError("Склад уже заполнен. Подтвердите его замену.")
+            self._backup_stock(con)
             con.execute("INSERT OR REPLACE INTO plant_import VALUES(?,?,?)",
                         ("stock", source, json.dumps(rows, ensure_ascii=False)))
             con.execute("DELETE FROM plant_item WHERE kind='stock'")
@@ -208,6 +243,20 @@ class PlantStore:
     def ensure(self, kind):
         with self.db() as con:
             meta = con.execute("SELECT source FROM plant_meta WHERE kind=?", (kind,)).fetchone()
+            if kind == "stock" and self.stock_file and self.stock_file.is_file():
+                marker = con.execute("SELECT 1 FROM plant_meta WHERE kind='bundled-stock-v1'").fetchone()
+                if not marker:
+                    con.execute("BEGIN IMMEDIATE")
+                    if not con.execute("SELECT 1 FROM plant_meta WHERE kind='bundled-stock-v1'").fetchone():
+                        if not con.execute("SELECT 1 FROM plant_import WHERE kind='stock'").fetchone():
+                            rows, source = self._seed_rows("stock")
+                            index = con.execute("SELECT COALESCE(MAX(pos),-1)+1 FROM plant_item WHERE kind='stock'").fetchone()[0]
+                            con.executemany("INSERT OR IGNORE INTO plant_item(kind,key,content,origin,pos) VALUES('stock',?,?,?,?)",
+                                            [(r["key"], json.dumps(r, ensure_ascii=False), json.dumps(r, ensure_ascii=False), index+i)
+                                             for i, r in enumerate(rows)])
+                            con.execute("INSERT OR REPLACE INTO plant_meta VALUES('stock',?,?)", (now(), source))
+                        con.execute("INSERT OR IGNORE INTO plant_meta VALUES('bundled-stock-v1',?,?)", (now(), None))
+                    return
             if meta is not None:
                 if kind == "machine" and meta["source"] in (None, SHARED_MACHINE_SOURCE) and self.machine_fallback is not None \
                         and self.machine_fallback.has_shared_equipment():
@@ -257,6 +306,16 @@ class PlantStore:
             edited = con.execute("SELECT COUNT(*) FROM plant_item WHERE kind=? AND (edited=1 OR origin IS NULL OR deleted=1)",
                                  (kind,)).fetchone()[0]
         return {"seeded": m["seeded"], "source": m["source"], "edited": edited}
+
+    def revision(self, kind):
+        self.ensure(kind)
+        with self.db() as con:
+            row = con.execute("SELECT seeded, source FROM plant_meta WHERE kind=?", (kind,)).fetchone()
+            edit, undone = con.execute(
+                "SELECT MAX(id), SUM(CASE WHEN action LIKE 'undone:%' THEN 1 ELSE 0 END) "
+                "FROM plant_change WHERE kind=?", (kind,)
+            ).fetchone()
+        return [row["seeded"], row["source"], edit, undone]
 
     def get(self, kind, key):
         item = next((x for x in self.all(kind, include_deleted=True) if x["key"] == key), None)
@@ -335,6 +394,9 @@ class PlantStore:
         self.ensure(kind)
         with self.db() as con:
             if key is None:
+                if kind == "stock":
+                    con.execute("BEGIN IMMEDIATE")
+                    self._backup_stock(con)
                 con.execute("DELETE FROM plant_item WHERE kind=?", (kind,))
                 con.execute("DELETE FROM plant_meta WHERE kind=?", (kind,))
                 self._log(con, kind, "*", "reset", None, None)

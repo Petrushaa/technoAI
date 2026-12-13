@@ -3,7 +3,21 @@ export const runtime="nodejs";
 export const dynamic="force-dynamic";
 const families=new Set(["health","project","drawings","source","stock","calc","reference","ws","plant"]);
 const receive=["content-type","content-disposition","content-length","content-range","accept-ranges","cache-control","x-content-type-options"];
-const send=["content-type","origin","range","if-range"];
+const send=["content-type","range","if-range"];
+// Запрос со страницы этого же сайта: Origin совпадает с адресом, по которому открыт сайт
+// (Host или X-Forwarded-Host от nginx), либо указан в TECHNOAI_ALLOWED_ORIGINS через запятую.
+const hostOf=v=>{try{return new URL(v).host.toLowerCase();}catch{return null;}};
+function sameSite(request){
+  const origin=request.headers.get("origin");
+  if(!origin)return true;
+  const host=hostOf(origin);
+  if(!host)return false;
+  const own=new Set([new URL(request.url).host.toLowerCase()]);
+  for(const k of ["host","x-forwarded-host"])
+    for(const v of (request.headers.get(k)||"").split(","))if(v.trim())own.add(v.trim().toLowerCase());
+  for(const v of (process.env.TECHNOAI_ALLOWED_ORIGINS||"").split(","))if(hostOf(v.trim()))own.add(hostOf(v.trim()));
+  return own.has(host)||/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(host);
+}
 const single=24*1024*1024+131072, multi=96*1024*1024;
 async function proxy(request,{params}){
   const {path}=await params;
@@ -14,6 +28,8 @@ async function proxy(request,{params}){
   if(!Number.isInteger(port)||port<1024||port>65535)return Response.json({detail:"Неверный порт FastAPI"},{status:503});
   const url=new URL("http://127.0.0.1:"+port+"/api/"+path.map(encodeURIComponent).join("/"));
   url.search=new URL(request.url).search;
+  if(!["GET","HEAD","OPTIONS"].includes(request.method)&&!sameSite(request))
+    return Response.json({detail:"Запрос с другого сайта отклонён. Если сайт открыт по своему адресу, добавьте его в TECHNOAI_ALLOWED_ORIGINS."},{status:403});
   const headers=new Headers();
   for(const key of send)if(request.headers.has(key)) headers.set(key,request.headers.get(key));
   // Загрузка нескольких файлов проекта — общий лимит больше, чем у одного PDF.

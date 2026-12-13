@@ -200,12 +200,16 @@ function OpsEditor({ops, onSave, setDirty}) {
 
 function AgentResult({res, fields, onClose}) {
   const label = id => fields.find(f => f.id === id)?.label || id;
+  const differ = fields.filter(f => f.proposal?.by === "agent" && f.proposal.key && f.proposal.key !== f.value
+    && f.status !== "confirmed").length;
   return <section className="agent" aria-live="polite" aria-label="Ответ ChatGPT">
     <h3><Icon name="agent"/>ChatGPT{res.model && <span className="was">{res.model}</span>}
       <button className="btn small ghost" style={{marginLeft: "auto"}} type="button" onClick={onClose}>Закрыть</button></h3>
     {res.error ? <p className="err">{res.error}</p> : <>
       <p>{res.applied.length
-        ? `Предложений: ${res.applied.length}. Они показаны у операций ниже. Там, где вариант ChatGPT отличается от выбора программы, нажмите «Взять этот вариант» или оставьте свой.`
+        ? differ
+          ? `Предложений: ${res.applied.length}, из них с выбором программы расходятся ${differ}. Они отмечены у операций ниже: нажмите «Взять этот вариант» или оставьте свой.`
+          : `Предложений: ${res.applied.length}. ChatGPT согласен с выбором программы, его доводы показаны у операций ниже.`
         : "ChatGPT не предложил изменений."}</p>
       {res.rejected.length > 0 && <div className="reason neg">Отклонено программой: {res.rejected.length}.
         {" "}{[...new Set(res.rejected.map(x => x.why))].join(" ")}</div>}

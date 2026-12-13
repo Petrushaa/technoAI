@@ -315,7 +315,13 @@ class Workspace:
             r = con.execute("SELECT * FROM ws_project WHERE id=?", (pid,)).fetchone()
         if not r:
             raise KeyError(pid)
-        return {**dict(r), "params": json.loads(r["params"])}
+        params = json.loads(r["params"])
+        if self.has_files(pid):
+            # ТЗ могли загрузить или заменить после создания проекта: параметры берём из текущих файлов.
+            task = self.bundle_for(pid).get("task") or {}
+            params.update({"production": task.get("production"), "load_factor": task.get("load_factor"),
+                           "task_file": task.get("file")})
+        return {**dict(r), "params": params}
 
     def set_params(self, pid, changes):
         p = self.project_row(pid)

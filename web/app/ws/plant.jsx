@@ -62,7 +62,8 @@ export function StockView({toast, onChanged}) {
   useEffect(() => { load(); }, [dq, kind, inStock, edited, limit]);
   useEffect(() => { searchRef.current?.focus(); }, []);
   const changed = () => { load(); onChanged(); };
-  const replace = item => { setData(d => ({...d, items: d.items.map(x => x.key === item.key ? item : x)})); onChanged(); };
+  const meta = () => get("/api/plant/stock?limit=1").then(r => setData(d => d && {...d, meta: r.meta})).catch(() => {});
+  const replace = item => { setData(d => ({...d, items: d.items.map(x => x.key === item.key ? item : x)})); meta(); onChanged(); };
   const undo = async () => { try { await post("/api/plant/stock/undo"); toast("Последнее изменение отменено."); changed(); } catch (e) { toast(e.message, true); } };
 
   return <div className="page wide">
@@ -170,7 +171,8 @@ export function MachinesView({toast, onChanged, onOpenSource}) {
   useEffect(() => { load(); }, [dq, section, kind, cnc, working, dd, dl]);
   useEffect(() => { searchRef.current?.focus(); }, []);
   const changed = () => { load(); onChanged(); };
-  const replace = m => { setData(d => ({...d, items: d.items.map(x => x.key === m.key ? {...m, fit: x.fit} : x)})); onChanged(); };
+  const meta = () => get("/api/plant/machines?limit=1").then(r => setData(x => x && {...x, meta: r.meta})).catch(() => {});
+  const replace = m => { setData(d => ({...d, items: d.items.map(x => x.key === m.key ? {...m, fit: x.fit} : x)})); meta(); onChanged(); };
   const undo = async () => { try { await post("/api/plant/machines/undo"); toast("Последнее изменение отменено."); changed(); } catch (e) { toast(e.message, true); } };
   const toggle = async m => { try { replace(await patch(`/api/plant/machines/${m.key}`, {available: !m.available})); } catch (e) { toast(e.message, true); } };
 

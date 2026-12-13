@@ -16,6 +16,7 @@ KIT = {
     "housing": "Корпус 2 чертеж.pdf",
     "equipment": "Оборудование предприятия.pdf",
     "stock": "Перечень инструмента на складе.xlsx",
+    "task": "Техническое задание.docx",
 }
 needs_kit = pytest.mark.skipif(not all((FOLDER / n).is_file() for n in KIT.values()),
                                reason="Нужен комплект задания в «Приложение к заданию»")
@@ -107,6 +108,20 @@ def test_project_built_from_uploaded_files_only(client):
 
     pdf = client.get(f"/api/ws/projects/{pid}/files/{part}")
     assert pdf.status_code == 200 and pdf.headers["content-type"] == "application/pdf"
+
+
+@needs_kit
+def test_task_params_read_from_uploaded_task(client):
+    r = client.post("/api/ws/projects/upload", data={"name": "С ТЗ"}, files=[kit_file("shaft"), kit_file("task")])
+    assert r.status_code == 200, r.text
+    params = r.json()["params"]
+    assert params["production"] == "Мелкосерийное" and params["load_factor"] == 0.75
+    assert params["task_file"] == KIT["task"]
+    pid = r.json()["project"]["id"]
+    task_id = next(f["id"] for f in r.json()["files"] if f["name"] == KIT["task"])
+    client.delete(f"/api/ws/projects/{pid}/files/{task_id}")
+    params = client.get(f"/api/ws/projects/{pid}").json()["params"]
+    assert params["production"] is None and params["task_file"] is None
 
 
 @needs_kit

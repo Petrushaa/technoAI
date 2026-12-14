@@ -63,8 +63,6 @@ export default function Page() {
   const [projects, setProjects] = useState([]);
   const [pid, setPid] = useState(null);
   const [ov, setOv] = useState(null);
-  const [agentInfo, setAgentInfo] = useState(null);
-  useEffect(() => { get("/api/ws/agent").then(setAgentInfo).catch(() => setAgentInfo({configured: false})); }, []);
   const [view, setView] = useState(null);
   const [palette, setPalette] = useState(false);
   const [toastMsg, setToast] = useState(null);
@@ -301,10 +299,6 @@ export default function Page() {
         <div className="side-h">Результат</div>
         {nav("release", "out", "Сводная Тшт и Тпз")}
       </nav>
-      <div className="side-foot">
-        <span className={"ai" + (agentInfo?.configured ? " on" : "")}><i aria-hidden="true"/>
-          {agentInfo == null ? "ChatGPT: проверяю" : agentInfo.configured ? `ChatGPT подключён · ${agentInfo.model}` : "ChatGPT: нет ключа в .env"}</span>
-      </div>
     </aside>
     {sideOpen && <button className="side-veil" type="button" aria-label="Закрыть меню" onClick={() => setSideOpen(false)}/>}
 

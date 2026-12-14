@@ -145,8 +145,10 @@ def test_threads_matched_to_taps_and_agent_limited_to_candidates(client):
     korpus = next(p for p in ov["parts"] if p["title"] == "Корпус 1")["id"]
     u = f"/api/ws/projects/{pid}/parts/{korpus}/steps"
     thread = next(f for f in client.get(f"{u}/5").json()["fields"] if f["id"] == "thread:choice")
-    label = next(o["label"] for o in thread["options"] if o["key"] == thread["value"])
-    assert "М" in label.upper() and any(t in label.replace(" ", "") for t in ("10", "12", "18"))
+    assert thread["value"] is None and thread["thread_legacy"]
+    transitions = [f for f in client.get(f"{u}/5").json()["fields"] if f.get("thread_transition")]
+    assert transitions and all(f["value"] is None for f in transitions)
+    assert any(f["options"] for f in transitions if f["thread_role"] == "cut")
 
     packet = client.get(f"{u}/3/agent-packet").json()
     assert packet["agent"] == "ChatGPT" and packet["data"]["fields"]

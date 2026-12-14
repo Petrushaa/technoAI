@@ -529,4 +529,6 @@ class ThreadMatchingTests(unittest.TestCase):
                 assert {r["key"] for r in ws.tool_candidates("thread", facts, stock_rows=stock)} == {
                     "right-dot", "right-comma"}
         facts = drawing_facts({"pages": ["M18-6H"]})
-        assert [r["key"] for r in ws.tool_candidates("thread", facts, stock_rows=stock)] == ["pitch-absent"]
+        choices = ws.tool_candidates("thread", facts, stock_rows=stock)
+        assert {r["key"] for r in choices} == {"right-dot", "right-comma", "wrong-pitch", "pitch-absent"}
+        assert all(r["compatibility"] == "conditional" for r in choices)

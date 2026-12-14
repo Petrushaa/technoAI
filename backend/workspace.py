@@ -21,7 +21,7 @@ import uuid
 
 from .engine import analyze_drawing
 from .plant_store import fits, KIND_LABEL, PlantStore
-from . import sources, ai_draft, blank_vision, part_geometry
+from . import sources, ai_draft, blank_vision, part_geometry, thread_tools
 
 # Проект, с которым сейчас идёт работа: от него зависят файлы, детали и данные завода.
 _PID = ContextVar("technoai_project", default=None)
@@ -153,9 +153,11 @@ def metric_thread_sizes(pattern, text):
 def drawing_facts(d):
     text = " ".join(d["pages"])
     facts = part_geometry.printed_facts(d)
+    facts["thread_transitions"] = thread_tools.callouts(d)
     m = re.search(r"Точность отливки\s+([\d\-]+)\s+см\s+([\d,]+)", text)
     facts["casting_accuracy"] = f"{m.group(1)}, смещение {m.group(2)} мм" if m else None
     sizes = {size for page in d["pages"] for size in metric_thread_sizes(_THREAD_ON_DRAWING, page)}
+    sizes.update((t["diameter"], Decimal(t["pitch"]) if t["pitch"] else None) for t in facts["thread_transitions"])
     facts["threads"] = [f"{d}" if step is None else f'{d}х' + format(step, "f").replace(".", ",")
                         for d, step in sorted(sizes, key=lambda x: (x[0], x[1] or 0))]
     m = re.search(r"(\d+)\s*\.\.\.\s*(\d+)\s*HR", text)
@@ -618,6 +620,14 @@ class Workspace:
         step["fields"] = merged
         if n == 5:
             step["stock_revision"] = self._kit_plant.revision("stock")
+            stock = {r["key"]: r for r in self._kit_plant.all("stock")}
+            for f in merged.values():
+                if f.get("thread_transition") and f.get("value"):
+                    item = stock.get(f["value"])
+                    f["source"] = item.get("source") if item else None
+                    if issue := self.thread_choice_issue(f, item, facts, "thread"):
+                        f["recheck"] = issue
+                        step["confirmed_at"] = None
         step["order"] = [f["id"] for f in fresh]
         step["computed_at"] = now()
         step["updated_at"] = step["computed_at"]
@@ -1026,6 +1036,12 @@ class Workspace:
 
     # Шаг 5 — инструмент
     def tool_candidates(self, op_id, facts, limit=12, ptype="shaft", stock_rows=None):
+        if op_id == "thread" and facts.get("thread_transitions"):
+            rows = self._kit_plant.all("stock") if stock_rows is None else stock_rows
+            choices = {c["key"]: c for t in facts["thread_transitions"] for c in thread_tools.candidates(t, rows)}
+            return list(choices.values())[:limit]
+        if op_id == "thread" and not facts.get("threads"):
+            return []  # Unknown geometry cannot enable an unrestricted fallback.
         kinds, prefer = OP_TOOLS.get(op_id, ((), ()))
         if op_id == "control":
             prefer = ("калибр-кольцо", "скоба") if ptype == "shaft" else ("калибр-пробка", "пробк")
@@ -1048,12 +1064,49 @@ class Workspace:
         out.sort(key=lambda x: (-x["score"], x["label"]))
         return out[:limit]
 
+    def _thread_fields(self, op, d, facts, rows, st):
+        previous = st["steps"].get("5", {}).get("fields", {}).get(f'{op["id"]}:choice') or {}
+        legacy = field(f'{op["id"]}:choice', f'{op["number"]} Ранее выбранный инструмент — привязку сверить',
+                       previous.get("value"), kind="tool", op=op["id"], options=[], required=False, editable=False,
+                       status=previous.get("status"), source=previous.get("source"),
+                       reason="Выберите инструмент отдельно для каждого резьбового перехода ниже.")
+        legacy.update(thread_legacy=True, provisional=True)
+        if previous.get("thread_history"):
+            legacy["thread_history"] = previous["thread_history"]
+            legacy["was"] = previous.get("was")
+        if previous.get("value"):
+            saved = next((r for r in rows if r["key"] == previous["value"]), None)
+            if saved:
+                legacy["legacy_label"] = saved["name"]
+            legacy["recheck"] = "Старый выбор сохранён, но не распределён по переходам. Сверьте каждый переход отдельно."
+        else:
+            legacy.update(kind="text", editable=False, label=f'{op["number"]} Инструмент по резьбовым переходам')
+        out = [legacy]
+        for spec in facts["thread_transitions"]:
+            for role, label in (("cut", "Обработка"), ("go", "Контроль ПР"), ("no_go", "Контроль НЕ")):
+                cands = thread_tools.candidates(spec, rows, role)
+                f = field(f'{op["id"]}:thread-{spec["id"]}-{role}:choice',
+                          f'{op["number"]} {spec["label"]} · {label}', None, kind="tool", op=op["id"],
+                          required=True, options=cands,
+                          reason="Выберите после сверки ограничений." if cands else "Подходящий кандидат в срезе склада не найден; подстановка не выполнена.")
+                f.update(thread_transition=spec, thread_role=role,
+                         thread_note="Связь выноски с рисунком и группами поверхностей требует сверки. Повтор текста PDF не определяет число групп отверстий. "
+                                     + ("Число отверстий у одной выноски: " + str(spec["count_per_callout"]) + ". " if spec["count_per_callout"] else "")
+                                     + ("Шаг не указан; не подставлен автоматически. " if spec["pitch"] is None else ""),
+                         thread_source=src(d["name"], "Резьбовая выноска: связь с рисунком требует сверки",
+                                           "; ".join(spec["evidence"]), spec["page"], d["id"]))
+                out.append(f)
+        return out
+
     def _step5(self, pid, part, d, data, facts, ptype, params, st):
         out = []
         rows = self._kit_plant.all("stock")
         for op in self.operations(pid, part, st):
             kind = operation_kind(op)
             if kind not in OP_TOOLS:
+                continue
+            if kind == "thread" and facts.get("thread_transitions"):
+                out.extend(self._thread_fields(op, d, facts, rows, st))
                 continue
             cands = self.tool_candidates(kind, facts, ptype=ptype, stock_rows=rows)
             best = cands[0] if cands else None
@@ -1125,6 +1178,10 @@ class Workspace:
         fields += [(6, k) for k in ("d", "l", "i", "t", "s", "v", "n")]
         speed = st["steps"].get("6", {}).get("fields", {}).get(f"{op}:n", {})
         payload = [self.value(st, n, f"{op}:{key}") for n, key in fields] + [speed.get("n_used_source")]
+        transition_inputs = [(fid, f.get("value")) for fid, f in st["steps"].get("5", {}).get("fields", {}).items()
+                             if f.get("op") == op and f.get("thread_transition")]
+        if transition_inputs:
+            payload.append(sorted(transition_inputs))
         return sha256(json.dumps(payload, ensure_ascii=False).encode()).hexdigest()
 
     def route_instruction_issue(self, st, f):
@@ -1157,6 +1214,11 @@ class Workspace:
             mk, tk = self.selection(st, 3, o), self.selection(st, 5, o)
             m = machines.get(mk)
             t = stock.get(tk)
+            transitions = [f for f in st["steps"].get("5", {}).get("fields", {}).values()
+                           if f.get("op") == o and f.get("thread_transition")]
+            thread_names = [f['thread_transition']['label'] + " / " + {"cut": "обработка", "go": "контроль ПР", "no_go": "контроль НЕ"}[f['thread_role']] + ": " + stock[f['value']]['name']
+                            for f in transitions if f.get('value') in stock]
+            split_thread = kind == "thread" and bool(facts.get("thread_transitions"))
             modes = []
             for k, lbl in (("t", "t"), ("s", "S"), ("v", "V"), ("n", "n")):
                 val = self.value(st, 6, f"{o}:{k}")
@@ -1164,7 +1226,8 @@ class Workspace:
                     modes.append(f"{lbl}={val}")
             line = " · ".join(x for x in [
                 (f'{m.get("model")} {m.get("name")}' if m else (mk if mk and not re.fullmatch(r"u?[0-9a-f]{15,16}", mk) else None)),
-                (t["name"] if t else None), (", ".join(modes) if modes else None)] if x)
+                ("; ".join(thread_names) or "Резьбовые переходы: инструмент не выбран" if split_thread else t["name"] if t else None),
+                (", ".join(modes) if modes else None)] if x)
             f = field(f"{o}:line", f'{op["number"]} {op["title"]}', line or None, "", src(None, "шаги 2–6"),
                       kind="text", op=o, required=True,
                       reason="Не хватает данных из шагов 3, 5 или 6." if not line else None)
@@ -1172,6 +1235,9 @@ class Workspace:
             checks = [(3, "choice", "станок")] if kind != "control" else []
             if kind in CUTTING_OPS:
                 checks.extend([(4, "surface", "поверхность"), (4, "z", "припуск"), (5, "choice", "инструмент")])
+                if transitions:
+                    checks = [x for x in checks if x != (5, "choice", "инструмент")]
+                    checks.extend((5, f['id'][len(o) + 1:], f['label']) for f in transitions if f.get('required'))
                 checks.extend((6, k, label) for k, label in
                               (("d", "диаметр"), ("l", "длина"), ("i", "проходы"), ("t", "глубина"),
                                ("s", "подача"), ("v", "скорость"), ("n", "обороты")))
@@ -1198,7 +1264,9 @@ class Workspace:
                 f["value"] = "Черновик — не сверено: " + ", ".join(blockers) + ". " + line
             f["parts"] = {"machine": m and {"key": m["key"], "model": m.get("model"), "name": m.get("name"),
                                             "available": m.get("available"), "quantity": m.get("quantity")},
-                          "tool": t and {"key": t["key"], "name": t["name"], "quantity": t.get("quantity")},
+                          "tool": t and {"key": t["key"], "name": t["name"], "quantity": t.get("quantity")} if not split_thread else None,
+                          "thread_tools": [{"field": f["id"], "role": f["thread_role"], "thread": f["thread_transition"]["label"],
+                                            "key": f.get("value"), "status": f["status"]} for f in transitions],
                           "modes": modes}
             out.append(f)
             out.append(field(f"{o}:instruction", f'{op["number"]} Содержание перехода', None, kind="text", op=o,
@@ -1286,6 +1354,21 @@ class Workspace:
         return out
 
     # ---------- правка и подтверждение ----------
+    @staticmethod
+    def thread_choice_issue(f, item, facts, kind):
+        if kind != "thread":
+            return None
+        current = facts.get("thread_transitions") or []
+        if current and not f.get("thread_transition"):
+            return "Старый общий выбор не привязан к резьбовому переходу. Сверьте отдельные переходы на этапе 5."
+        if not current and not facts.get("threads"):
+            return "Нет надёжной резьбовой выноски для проверки выбранного инструмента. Уточните геометрию."
+        if f.get("thread_transition"):
+            spec = next((t for t in current if t["id"] == f["thread_transition"]["id"]), None)
+            if not spec or not item or not thread_tools.candidates(spec, [item], f["thread_role"], limit=None):
+                return "Выбранная позиция несовместима с известными признаками резьбы или её ролью. Выберите заново после сверки."
+        return None
+
     def set_value(self, pid, part, n, fid, value, note=None):
         st = self.state(pid, part)
         step = st["steps"].get(str(n))
@@ -1313,6 +1396,13 @@ class Workspace:
                         result["status"] = "empty"
         if not f.get("editable", True):
             raise ValueError("Это поле считается программой и не редактируется.")
+        if n == 5 and f.get("thread_transition") and value not in (None, ""):
+            _, _, facts, _ = self.part_info(pid, part)
+            item = next((r for r in self._kit_plant.all("stock") if r["key"] == value), None)
+            issue = self.thread_choice_issue(f, item, facts, "thread")
+            if issue:
+                raise ValueError(issue)
+            f["source"] = item.get("source")
         if f["kind"] == "number" and value not in (None, ""):
             v = num(value)
             if v is None or not math.isfinite(v) or v < 0:
@@ -1366,6 +1456,24 @@ class Workspace:
         st = self.state(pid, part)
         step = st["steps"][str(n)]
         f = step["fields"][fid]
+        legacy_thread = f.get("thread_legacy")
+        if n == 5 and not legacy_thread and not f.get("thread_transition"):
+            _, _, facts, _ = self.part_info(pid, part)
+            legacy_thread = bool(facts.get("thread_transitions")) and any(
+                fid == f'{op["id"]}:choice' and operation_kind(op) == "thread" for op in self.operations(pid, part, st))
+        if n == 5 and legacy_thread:
+            if f.get("value"):
+                f["thread_history"] = {"value": f["value"], "label": f.get("legacy_label") or
+                                       (f.get("source") or {}).get("excerpt") or str(f["value"]),
+                                       "source": f.get("source"), "status": f["status"]}
+                f["was"] = f.get("was") or f["value"]
+            f.update(value=None, status="skipped", reason="Общий выбор снят технологом и сохранён в истории; переходы сверяются отдельно.")
+            f.pop("recheck", None)
+            step["confirmed_at"] = None
+            step["updated_at"] = now()
+            self.save(pid, part, st)
+            st = self.compute(pid, part, 5, st)
+            return self.compute(pid, part, 7, st) if "7" in st["steps"] else st
         norm_input = n == 8 and fid.rsplit(":", 1)[-1] in NORM_INPUTS
         if norm_input:
             if f.get("derived") and f["value"] not in (None, ""):
@@ -1405,7 +1513,7 @@ class Workspace:
             if not any(f.get("op") for f in step["fields"].values()):
                 raise ValueError("Нет операций для сверки. Добавьте операции на этапе 2.")
         invalid = set()
-        if n == 3:
+        if n in (3, 5):
             _, _, facts, ptype = self.part_info(pid, part)
             issues = [x for x in self.plant_issues(st, ptype, facts, ops) if x["step"] == n]
             invalid = {x["field"] for x in issues}
@@ -1438,6 +1546,12 @@ class Workspace:
         p = f.get("proposal")
         if not p:
             raise ValueError("Предложения нет.")
+        if n == 5 and (f.get("thread_transition") or f.get("thread_legacy")):
+            _, _, facts, _ = self.part_info(pid, part)
+            item = next((r for r in self._kit_plant.all("stock") if r["key"] == p["key"]), None)
+            issue = self.thread_choice_issue(f, item, facts, "thread")
+            if issue:
+                raise ValueError(issue)
         if f["kind"] == "machine":
             _, _, facts, ptype = self.part_info(pid, part)
             known, blank_d, blank_l = self.machine_inputs(st, facts)
@@ -1587,15 +1701,17 @@ class Workspace:
                     bad = "Выбранный инструмент удалён из справочника."
                 elif not (item.get("quantity") or 0) > 0:
                     bad = "Выбранного инструмента больше нет на складе (остаток 0)."
+                elif kinds.get(f.get("op")) == "thread":
+                    bad = self.thread_choice_issue(f, item, facts, "thread")
                 if bad:
-                    issues.append({"step": n, "field": fid, "text": bad, "machine_identity_changed": renamed})
+                    issues.append({"step": n, "field": fid, "op": f.get("op"), "text": bad, "machine_identity_changed": renamed})
         return issues
 
     @staticmethod
     def stage_plant_issues(issues, n):
         if n != 7:
             return [x for x in issues if x["step"] == n]
-        return [{**x, "step": 7, "field": x["field"].rsplit(":", 1)[0] + ":line",
+        return [{**x, "step": 7, "field": (x.get("op") or x["field"].rsplit(":", 1)[0]) + ":line",
                  "target": {"step": x["step"], "field": x["field"], "text": x["text"]}}
                 for x in issues if x["step"] in (3, 5)]
 
@@ -1691,6 +1807,13 @@ class Workspace:
         fields = []
         if s:
             fields = [s["fields"][fid] for fid in s.get("order", s["fields"].keys()) if fid in s["fields"]]
+            if n == 5:
+                fresh = {f["id"]: f for f in self._step5(pid, part, d, data, facts, ptype, {}, st)}
+                # Reading an old project updates visible compatibility, not persisted decisions.
+                fields = [{**f, **{k: v for k, v in fresh.get(f["id"], {}).items()
+                                   if k in {"options", "thread_transition", "thread_role", "thread_note", "thread_source",
+                                            "thread_legacy", "thread_history", "legacy_label", "provisional", "recheck", "editable", "label"}}}
+                          for f in fields]
             machines = {m["key"]: m for m in self.plant.all("machine")} if n == 3 else {}
             for f in fields:
                 f["plant_issue"] = next((x["text"] for x in pi if x["field"] == f["id"]), None)

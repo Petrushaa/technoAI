@@ -120,22 +120,28 @@ function Choice({f, onSave, onAccept, onOpen}) {
     {cur ? <div className="cur">{cur.label}
       <small>{f.kind === "machine"
         ? [cur.section, cur.cnc ? "ЧПУ " + cur.cnc : "универсальный", "в наличии " + cur.quantity + " шт."].filter(Boolean).join(" · ")
-        : "на складе " + fmt(cur.quantity) + " " + (cur.unit || "шт")}</small></div>
-      : f.value ? <div className="cur">{f.value}</div> : <div className="reason">Не выбрано</div>}
-    {same && p.why && !/^на складе\s[\d.,\s]+\S*$/i.test(p.why.trim()) && <p className="why-note"><b>{p.by === "agent" ? "Почему ИИ предложил этот вариант" : "Почему выбрала программа"}:</b> {p.why}</p>}
-    {other && <div className={"prop" + (p.by === "agent" ? " agent" : "")}>
+        : (f.thread_transition || f.thread_legacy ? "в срезе склада " : "на складе ") + fmt(cur.quantity) + " " + (cur.unit || "шт")}</small></div>
+      : f.value ? <div className="cur">{f.legacy_label || f.value}</div> : <div className="reason">Не выбрано</div>}
+    {!f.thread_legacy && same && p.why && !/^на складе\s[\d.,\s]+\S*$/i.test(p.why.trim()) && <p className="why-note"><b>{p.by === "agent" ? "Почему ИИ предложил этот вариант" : "Почему выбрала программа"}:</b> {p.why}</p>}
+    {!f.thread_legacy && other && <div className={"prop" + (p.by === "agent" ? " agent" : "")}>
       <div className="who">{p.by === "agent" ? "ИИ предлагает другой вариант" : "Программа предлагает другой вариант"}</div>
       <div className="pick">{pOpt.label}</div>
       {p.why && <div className="why">{p.why}</div>}
       <button className="btn small" type="button" data-review-control onClick={() => onAccept(f.id)}>Взять этот вариант</button>
     </div>}
-    {opts.length > 1 && !open && <button className="linkbtn" type="button" data-review-control onClick={() => setOpen(true)}>
+    {!f.thread_legacy && opts.length > 1 && !open && <button className="linkbtn" type="button" data-review-control onClick={() => setOpen(true)}>
       Выбрать другой из {opts.length}</button>}
-    {(open || !cur) && opts.length > 0 && <select className="inp text" aria-label={"Выбор: " + f.label}
+    {!f.thread_legacy && (open || !cur) && opts.length > 0 && <select className="inp text" aria-label={"Выбор: " + f.label}
       value={f.value || ""} onChange={e => { onSave(f.id, e.target.value); setOpen(false); }}>
       {!cur && <option value="">— выберите —</option>}
-      {opts.map(o => <option key={o.key} value={o.key}>{o.label}{f.kind === "machine" && !o.envelope_known ? " (габарит не указан)" : ""}</option>)}
+      {opts.map(o => <option key={o.key} value={o.key}>{o.label}{o.compatibility === "conditional" ? " · требуется сверка ограничений" : ""}{f.kind === "machine" && !o.envelope_known ? " (габарит не указан)" : ""}</option>)}
     </select>}
+    {f.thread_transition && <details><summary>Ограничения кандидатов и складской срез</summary>
+      <p>Совпадение известных признаков не подтверждает применимость или фактическое наличие. Выбор выполняет технолог.</p>
+      {opts.map(o => <div key={o.key}><b>{o.label}</b><ul>{(o.constraints || []).map((s, i) => <li key={i}>{s}</li>)}</ul>
+        <Source s={o.source} onOpen={onOpen}/></div>)}
+    </details>}
+    {cur?.constraints && <ul>{cur.constraints.map((s, i) => <li key={i}>{s}</li>)}</ul>}
     {cur?.source && <Source s={cur.source} onOpen={onOpen}/>}
   </div>;
 }
@@ -147,7 +153,7 @@ function FieldRow({f, act, onOpen, setDirty, flash, stepState}) {
   const ro = f.editable === false || READONLY.test(f.id);
   const canConfirm = !f.context_only && f.value != null && f.value !== "" && ["auto", "edited", "agent"].includes(f.status) && f.editable !== false && !f.provisional;
   const empty = f.value == null || f.value === "";
-  const label = f.kind === "machine" ? "Станок" : f.kind === "tool" ? "Инструмент" : /:line$/.test(f.id) ? "Операция в маршруте"
+  const label = f.thread_transition || f.thread_legacy ? f.label.replace(/^\d{3}\s/, "") : f.kind === "machine" ? "Станок" : f.kind === "tool" ? "Инструмент" : /:line$/.test(f.id) ? "Операция в маршруте"
     : "n_actual" in f ? "Фактические обороты n" : f.op ? f.label.replace(/^\d{3}\s/, "") : f.label;
   return <div className={"frow" + (flash ? " flash" : "")} id={"f-" + f.id} ref={ref} tabIndex={-1}>
     <div className="flabel">{label}{f.formula && <span className="formula">{f.formula}</span>}</div>
@@ -160,6 +166,11 @@ function FieldRow({f, act, onOpen, setDirty, flash, stepState}) {
       {f.unit && <span className="unit">{f.unit}</span>}
     </div>
     <div className="fmeta">
+      {f.thread_legacy && f.value && <button className="btn small ghost" type="button"
+        onClick={() => act.skip(f.id)}>Снять общий выбор, сохранив историю</button>}
+      {f.thread_history && <div className="reason">Сохранено в истории: {f.thread_history.label}. Переходы сверяются отдельно.</div>}
+      {f.thread_note && <div className="reason">{f.thread_note}</div>}
+      {f.thread_source && <Source s={f.thread_source} onOpen={onOpen}/>}
       {f.context_only ? <div className="reason">Укажите название источника и вставьте точную строку для этой операции, например «Тв: 0,4 мин». Программа берёт однозначные значения прямо из этой выдержки. При замене источника связанные оценки будут сняты.</div> : <>
       {"n_calc" in f && f.n_calc != null && <div className="reason">Расчётное значение: {fmt(f.n_calc)} {f.unit} (не фактическая настройка станка).</div>}
       {f.id.endsWith(":tv") && <div className="reason">На одну деталь: установка, снятие, вспомогательные замеры и другие действия вне основной обработки. Не Тпз на партию.</div>}

@@ -87,6 +87,34 @@ def scan(pages, *, blocked=()):
     return distinct, conflicts, complex_shape
 
 
+def title_materials(drawing):
+    """Recover whole PDF text objects, never split a glued standard by guessing its year.
+
+    Stream order is evidence of a complete material literal, not of which numeric
+    cell belongs to the mass heading. Bare numbers in this group remain unassigned.
+    """
+    found = []
+    headings = []
+    for page, tokens in enumerate(drawing.get("fragments", []), 1):
+        for i, token in enumerate(tokens):
+            if not re.fullmatch(r"Масса\s+Масштаб", token, re.I):
+                continue
+            group = []
+            for text in tokens[i + 1:i + 33]:
+                if re.match(r"(?:Инв\.|Копировал\b)", text, re.I):
+                    break
+                group.append(text)
+            if not (any(re.fullmatch(r"Разраб\.?", t, re.I) for t in group)
+                    and any(re.fullmatch(r"Пров\.?", t, re.I) for t in group)
+                    and any(re.fullmatch(r"\d+\s*:\s*\d+", t) for t in group)):
+                continue
+            headings.append({"page": page, "evidence": token})
+            for text in group:
+                if match := MATERIAL.fullmatch(text):
+                    found.append({"value": match[1], "page": page, "evidence": text})
+    return found, headings
+
+
 def printed_facts(drawing):
     """Only labelled mass with units and an unambiguous material reach automatic selection."""
     pages = drawing.get("geometry_pages", drawing["pages"])
@@ -96,16 +124,25 @@ def printed_facts(drawing):
         for raw in text.splitlines():
             line = " ".join(raw.split()).strip(" .")
             if match := MATERIAL.fullmatch(line):
-                materials.setdefault(match[1].casefold(), (match[1], page))
+                materials.setdefault(match[1].casefold(), (match[1], page, line))
             elif ROWS["mass"].fullmatch(table_quantity(line) or line):
                 mass_lines.append(line)
+    title, headings = title_materials(drawing)
+    for reading in title:
+        materials[reading["value"].casefold()] = (reading["value"], reading["page"], reading["evidence"])
     blocked = drawing.get("geometry_hold", ())
     material_conflict = len(materials) > 1 or "material" in blocked
-    value, page = next(iter(materials.values())) if len(materials) == 1 and not material_conflict else (None, None)
+    value, page, evidence = (next(iter(materials.values())) if len(materials) == 1 and not material_conflict
+                             else (None, None, None))
     # Reuse the same unit conversion, numeric bounds and conflict checks as step 1.
     quantities, _, _ = scan(mass_lines, blocked=blocked)
-    return {"material": value, "material_page": page, "material_conflict": material_conflict,
-            "mass_kg": quantities.get("mass", {}).get("value")}
+    return {"material": value, "material_page": page, "material_evidence": evidence,
+            "material_conflict": material_conflict, "title_material": bool(title),
+            "mass_kg": quantities.get("mass", {}).get("value"),
+            "mass_review": ("В основной надписи найдена графа «Масса», но текстовый слой не связывает "
+                            "число с этой графой и выбранным исполнением однозначно. Сверьте массу детали "
+                            "по оригиналу; это не масса заготовки." if headings else None),
+            "mass_review_source": headings[0] if len(headings) == 1 else None}
 
 
 def ocr_material(vision):

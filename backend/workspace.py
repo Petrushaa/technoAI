@@ -640,7 +640,8 @@ class Workspace:
     # Шаг 1 — заготовка
     def _step1(self, pid, part, d, data, facts, ptype, params, st):
         route = self.route(part)
-        dsrc = src(d["name"], "Материал в тексте чертежа", facts.get("material"), facts.get("material_page"), d["id"]) if facts.get("material") else None
+        dsrc = src(d["name"], "Основная надпись" if facts.get("title_material") else "Материал в тексте чертежа",
+                   facts.get("material_evidence") or facts.get("material"), facts.get("material_page"), d["id"]) if facts.get("material") else None
         caps = (data.get("curated") or {}).get(".doc")
         caps_id = next((f["id"] for f in data.get("files", []) if f["name"] == caps), None)
         material = facts.get("material")
@@ -795,6 +796,11 @@ class Workspace:
             else:
                 mass["reason"] = ("На чертеже найдено несколько разных значений массы. Уточните исполнение."
                                   if blocked_mass else "Введите массу из КД или CAM/CAD. Оценка возможна только для сплошного цилиндра с известной плотностью.")
+                if not blocked_mass and facts.get("mass_review"):
+                    mass["reason"] = facts["mass_review"]
+                    if evidence := facts.get("mass_review_source"):
+                        mass["source"] = src(d["name"], "Основная надпись: требуется сверка массы",
+                                             evidence["evidence"], evidence["page"], d["id"])
         out.append(mass)
         if useful:
             out.extend(dims.values())

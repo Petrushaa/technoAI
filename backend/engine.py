@@ -2,6 +2,7 @@ import json,re
 from hashlib import sha256
 from pathlib import Path
 from .sources import compact
+from .part_geometry import printed_facts
 
 RULES=json.loads(Path(__file__).with_name("rules.json").read_text(encoding="utf-8"))
 STAGES={r["key"]:r for r in RULES["stages"]}
@@ -32,6 +33,13 @@ def drawing_facts(d, data, *, material_answer=None, variant_answer=None):
     if material:
         repair=re.match(r"(.*(?:4543-2016|4543-71|7293-85))",material["value"])
         if repair: material["value"]=repair[1]
+    printed = printed_facts(d)
+    if printed["title_material"]:
+        # Both entry points use the same complete title-block literal and page.
+        material = ({"label": "Материал", "value": printed["material"], "review": "Сверьте основную надпись.",
+                     "source": reference(d["name"], printed["material_page"], printed["material_evidence"],
+                                         d["id"], "Основная надпись")}
+                    if printed["material"] else None)
     conflicts=[]
     identity_changed=False
     if material_answer:
@@ -75,6 +83,8 @@ def drawing_facts(d, data, *, material_answer=None, variant_answer=None):
     else: notes=[]
     if not text_layer: notes.append("В PDF не удалось получить текст для распознавания.")
     if not material: notes.append("Материал не распознан надёжно. Проверьте основную надпись.")
+    if printed.get("mass_review") and not printed.get("mass_kg") and printed["title_material"]:
+        notes.append(printed["mass_review"])
     if options and not purpose:
         notes.append("На чертеже несколько исполнений: "+", ".join(options)+". До выбора исполнения варианты маршрута не утверждаются.")
     for feat in (casting,heat):

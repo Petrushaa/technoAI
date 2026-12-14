@@ -1,10 +1,13 @@
 "use client";
-import {useEffect, useRef, useState} from "react";
+import {useCallback, useEffect, useRef, useState} from "react";
 import Icon, {Status} from "./icons";
 import {Confirm} from "./plant";
-import {API, get, post, patch, del, upload, fmt, kb, ACCEPT, STEP_HINT} from "../api.mjs";
+import {API, get, del, upload, fmt, kb, ACCEPT, STEP_HINT} from "../api.mjs";
 import {Stepper} from "./step";
 import {readNumberEntry} from "./number-entry.mjs";
+import {useDraftInput} from "./use-draft-input.mjs";
+import {noOpenProblemsText} from "./review-display.mjs";
+import {warningsForFile} from "./file-warnings.mjs";
 
 const ROLE = {"Чертёж": "pdf", "Техническое задание": "task", "Каталог оборудования": "machine", "Склад инструмента": "box", "Методика": "book"};
 
@@ -13,6 +16,7 @@ const plural = (n, one, few, many) => {
   return a === 1 && b !== 11 ? one : a >= 2 && a <= 4 && (b < 12 || b > 14) ? few : many;
 };
 
+const STOCK_UPLOAD_HINT = "XLSX сохраняется во вложениях проекта. Для подбора на этапе 5 используется общий склад инструмента.";
 const ROLE_HINT = {
   "Чертёж": "станет деталью проекта",
   "Каталог оборудования": "станки для выбора на шаге 3",
@@ -41,7 +45,7 @@ const STEPS8 = ["Тип заготовки", "Предварительный м�
 const FORMATS = [
   {t: "Чертежи деталей", ext: "PDF", ok: "Каждый PDF-чертёж становится деталью. Текст читается сразу. Для сканов и размеров на изображении есть кнопка «Распознать чертёж ИИ»."},
   {t: "Каталог оборудования", ext: "PDF", ok: "Станки для этапа 3. Узнаётся по заголовку «Оборудование» или по таблице станков."},
-  {t: "Склад инструмента", ext: "XLSX", ok: "Остатки для этапа 5. Столбцы наименования и остатка ищутся по заголовкам."},
+  {t: "Склад инструмента", ext: "XLSX", ok: STOCK_UPLOAD_HINT + " Чтобы обновить его, откройте «Склад инструмента» и выберите «Заменить общий склад из XLSX»."},
   {t: "Техническое задание", ext: "DOCX", ok: "Тип производства, коэффициент загрузки и исполнение чертежа."},
 ];
 
@@ -137,6 +141,15 @@ export function StartView({projects, onCreate, onCreateFromFiles, onOpen, onArch
   </div>;
 }
 
+function FileWarnings({warnings, onMore}) {
+  if (!warnings?.length) return null;
+  const shown = onMore ? warnings.slice(0, 5) : warnings;
+  return <section className="notes" aria-label="Предупреждения по файлам">
+    {shown.map((w, index) => <p key={index}>{w}</p>)}
+    {shown.length < warnings.length && <button className="link" type="button" onClick={onMore}>Все предупреждения в файлах проекта</button>}
+  </section>;
+}
+
 /** Файлы проекта: что программа распознала, добавить и убрать файлы. */
 export function FilesView({ov, onChanged, onOpen, toast}) {
   const pid = ov.project.id;
@@ -162,13 +175,14 @@ export function FilesView({ov, onChanged, onOpen, toast}) {
   return <div className="page">
     <div className="part-head"><h1>Файлы проекта</h1><span className="sub">{files.length ? `${files.length} ${plural(files.length, "файл", "файла", "файлов")}` : ""}</span></div>
     <p className="lead">Роль файла программа определяет по содержимому, а не по имени. Если файл с таким именем уже есть, он заменяется.</p>
+    <p className="was">{STOCK_UPLOAD_HINT}</p>
     <Drop onFiles={add} busy={busy} label={busy ? "Загружаю и распознаю…" : "Добавить файлы в проект"}/>
     {data && !data.own && <p className="was">Это старый проект: он читает общую папку комплекта. Новые файлы сюда добавить нельзя — создайте новый проект.</p>}
-    {data?.warnings?.length > 0 && <div className="notes">{data.warnings.map((w, i) => <p key={i}>{w}</p>)}</div>}
+    <FileWarnings warnings={data?.warnings}/>
     {!data ? <p className="was">Читаю файлы…</p> : files.length === 0 ? <p className="was">Файлов пока нет.</p> :
       <table className="tbl files"><thead><tr><th>Файл</th><th>Распознан как</th><th>Что даёт</th><th className="numc">Размер</th><th/></tr></thead>
         <tbody>{files.map(f => <tr key={f.id}>
-          <td><Icon name={ROLE[f.role] || "file"}/> {/\.pdf$/i.test(f.name) ? <button className="link" type="button" onClick={() => onOpen(f)}>{f.name}</button> : f.name}</td>
+          <td><Icon name={ROLE[f.role] || "file"}/> {/\.pdf$/i.test(f.name) ? <button className="link" type="button" onClick={() => onOpen(f, data.warnings)}>{f.name}</button> : f.name}</td>
           <td>{f.role && !/^[a-z]+$/.test(f.role) ? f.role : "не распознан"}{f.status !== "прочитан" && <div className="was">{f.status}</div>}</td>
           <td className="was">{ROLE_HINT[f.role] || "справочно"}</td>
           <td className="numc">{kb(f.size)}</td>
@@ -201,6 +215,7 @@ export function Overview({ov, onOpenPart, onOpenStep, onRunAll, running, onProbl
   const qs = ov.problems.filter(x => x.step === sel);
   const projQ = ov.problems.filter(x => !x.part);
   return <div className="dash">
+    <FileWarnings warnings={ov.warnings} onMore={() => onGo("files")}/>
     <div className="dash-top">
       <section className="card proj">
         <span className="tile big"><Icon name="box"/></span>
@@ -291,7 +306,7 @@ export function ProblemsView({ov, onOpenStep, onTask}) {
   }
   groups.sort((a, b) => (a.key === "Проект" ? -1 : b.key === "Проект" ? 1 : a.key.localeCompare(b.key, "ru", {numeric: true})));
   return <div className="page">
-    {ov.problems.length === 0 && <section className="card"><p className="ok-msg">Вопросов нет: все обязательные поля заполнены и сверены.</p></section>}
+    {ov.problems.length === 0 && <section className="card"><p className="ok-msg">{noOpenProblemsText(ov.stats)}</p></section>}
     {groups.map(g => <section className="card qcard" key={g.key}>
       <h3>{g.key} <span className="count">{g.list.length}</span></h3>
       {g.list.slice(0, 200).map((x, i) => <Problem key={i} x={x} onOpenStep={onOpenStep} onTask={onTask}/>)}
@@ -299,15 +314,26 @@ export function ProblemsView({ov, onOpenStep, onTask}) {
   </div>;
 }
 
-export function TaskView({ov, onChanged, toast}) {
-  const [batch, setBatch] = useState(ov.params.batch ?? "");
-  useEffect(() => setBatch(ov.params.batch ?? ""), [ov.params.batch]);
-  const save = async () => {
-    const parsed = readNumberEntry(batch, {integer: true, positive: true});
-    if (!parsed.ok) { toast("Партия — целое число от 1.", true); return; }
+export function TaskView({ov, onSaveBatch, toast, trackSave, setDirty}) {
+  const onDirty = useCallback(dirty => setDirty("task:batch", dirty), [setDirty]);
+  const batch = useDraftInput(ov.params.batch ?? "", onDirty);
+  const [error, setError] = useState("");
+  const save = () => {
+    const parsed = readNumberEntry(batch.current(), {integer: true, positive: true});
+    if (!parsed.ok || parsed.value > 100000) {
+      setError("Партия — целое число от 1 до 100 000.");
+      return;
+    }
     const v = parsed.value;
-    if (v === (ov.params.batch ?? null)) return;
-    try { await patch(`/api/ws/projects/${ov.project.id}`, {batch: v}); onChanged(); toast("Размер партии сохранён. Тшт-к пересчитан."); } catch (e) { toast(e.message, true); }
+    setError("");
+    batch.submit(commit => trackSave(async () => {
+      try {
+        if (await onSaveBatch(v)) {
+          commit(v ?? "");
+          toast(v == null ? "Размер партии удалён. Без него Тшт-к не рассчитывается." : "Размер партии сохранён. Тшт-к пересчитан.");
+        }
+      } catch (e) { setError(e.message); }
+    }));
   };
   return <div className="page">
     <div className="part-head"><h1>Техническое задание</h1><span className="sub">{ov.task.file}</span></div>
@@ -317,8 +343,17 @@ export function TaskView({ov, onChanged, toast}) {
       <dt>Коэффициент загрузки</dt><dd className="mono">{fmt(ov.task.load_factor) || "—"} <span className="was">из ТЗ</span></dd>
       <dt><label htmlFor="batch">Размер партии, шт</label></dt>
       <dd style={{display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap"}}>
-        <input id="batch" className={"inp num" + (batch === "" ? " empty" : "")} style={{maxWidth: 140}} value={batch} placeholder="не задан"
-          onChange={e => setBatch(e.target.value)} onBlur={save} onKeyDown={e => e.key === "Enter" && e.currentTarget.blur()}/>
+        <input id="batch" className={"inp num" + (batch.value === "" ? " empty" : "")} style={{maxWidth: 140}}
+          value={batch.value} placeholder="не задан" inputMode="numeric"
+          aria-invalid={error ? true : undefined} aria-describedby={error ? "batch-error" : undefined}
+          onChange={e => { setError(""); batch.edit(e.target.value); }} onBlur={save}
+          onKeyDown={e => {
+            if (e.key === "Enter") e.currentTarget.blur();
+            if (e.key === "Escape") { setError(""); batch.edit(batch.committed()); }
+          }}/>
+        {error && <span id="batch-error" className="reason" role="alert">{error}</span>}
+        {batch.saving && <span className="reason" role="status">Сохраняю размер партии…</span>}
+        {batch.dirty && !batch.saving && <button className="btn small" type="button" onClick={save}>Сохранить размер партии</button>}
         <span className="reason">В ТЗ не указан. Нужен только для Тшт-к = Тшт + Тпз / партия.</span></dd>
     </dl>
     <h2 className="section-title">Текст ТЗ</h2>
@@ -369,11 +404,12 @@ export function NormsView() {
   </div>;
 }
 
-export function DrawingView({tab, pid, onBack}) {
+export function DrawingView({tab, pid, warnings, onBack}) {
   const url = (pid ? `${API}/ws/projects/${pid}/files/${tab.part}` : `${API}/source/${tab.part}`) + `#page=${tab.page || 1}`;
   return <div className="pdf">
     <div className="bar">{onBack && <button className="btn small" type="button" onClick={onBack}><Icon name="back"/>Вернуться</button>}<Icon name="pdf"/><span>{tab.file}{tab.page ? ` · лист ${tab.page}` : ""}</span>{tab.excerpt && <span className="was">«{tab.excerpt}»</span>}
       <span className="spacer"/><a href={url} target="_blank" rel="noreferrer">Открыть в новой вкладке</a></div>
+    <FileWarnings warnings={warningsForFile(warnings, tab.file)}/>
     <iframe title={"Чертёж " + tab.file} src={url}/>
   </div>;
 }

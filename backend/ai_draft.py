@@ -38,7 +38,9 @@ def norm_candidate(field, source):
     text = " ".join(source.split())
     pattern = (r"(?<!\w)" + labels[key] + r"(?!\w)\s*[:=—–]\s*"
                r"([0-9]+(?:[.,][0-9]+)?)\s*" + unit +
-               r"(?!\s*(?:[/±–−-]|или\b|до\s+\d))")
+               # A trailing dot can end an abbreviation, not the value. Do not let the
+               # regex backtrack over it to mistake a range or a qualifier for a scalar.
+               r"(?!\s*\.?\s*(?:[/±–−-]|(?:или|либо)\b|до\s+\d|(?:\.{2,}|…)\s*\d))")
     matches = list(re.finditer(pattern, text, re.I))
     values = {float(m[1].replace(",", ".")) for m in matches}
     labels_seen = len(re.findall(r"(?<!\w)" + labels[key] + r"(?!\w)\s*[:=—–]", text, re.I))

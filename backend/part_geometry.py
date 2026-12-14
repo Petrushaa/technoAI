@@ -6,6 +6,8 @@ from decimal import Decimal
 N = r"([0-9]{1,6}(?:[.,][0-9]{1,4})?)"
 MM = r"\s*(?:мм|mm)"
 MASS_LABEL = r"масса(?:\s+(?:готовой\s+)?детали)?"
+MATERIAL = re.compile(r"(?:материал\s*[:=]\s*)?((?:Сталь\s+[\w.-]+|[ВС]Ч\s?\d+)\s+"
+                      r"ГОСТ\s+\d{2,6}(?:[-–]\d{2}(?:\d{2})?)?)", re.I)
 ROWS = {
     "mass": re.compile(MASS_LABEL + r"\s*[:=]\s*" + N + r"\s*(кг|kg|г|g)", re.I),
     "part_d": re.compile(r"(?:(?:наибольший|максимальный)\s+(?:наружный\s+)?|наружный\s+)диаметр(?:\s+(?:готовой\s+)?детали)?\s*[:=]\s*[ø⌀∅]?\s*" + N + MM, re.I),
@@ -24,11 +26,28 @@ OTHER = "Другая или неизвестная форма"
 DENSITY_REF = "https://siderticino.it/en/steel-datasheets/c45/"
 
 
+_UNIT = r"(?:кг|kg|г|g|мм|mm)"
+TABLE_HEADER = re.compile(r"([а-яё ]{2,85}?)\s*(?:,\s*(" + _UNIT + r")|\(\s*(" + _UNIT + r")\s*\))", re.I)
+_TABLE = re.compile(TABLE_HEADER.pattern + r"(?:\s*[:=]\s*|\s+)" + N, re.I)
+
+
+def table_quantity(line):
+    """Match the same strict labels with the unit in the row heading, not after the number."""
+    match = _TABLE.fullmatch(line)
+    if not match:
+        return None
+    label, unit, parens, value = match.groups()
+    canonical = f"{label}: {value} {unit or parens}"
+    if any(ROWS[key].fullmatch(canonical) for key in ("mass", "part_d", "part_l", "blank_d", "blank_l")):
+        return canonical
+    return None
+
+
 def _num(raw):
     return float(Decimal(raw.replace(",", ".")))
 
 
-def scan(pages):
+def scan(pages, *, blocked=()):
     pool = {}
     complex_shape = False
 
@@ -44,8 +63,10 @@ def scan(pages):
                 for key, raw_value in zip(("blank_d", "blank_l"), pair.groups()):
                     if 0 < (value := _num(raw_value)) <= 50000:
                         add(key, value, page, line)
+            # Keep the actual PDF wording as evidence; reorder only for validation.
+            quantity = table_quantity(line) or line
             for key, regex in ROWS.items():
-                m = regex.fullmatch(line)
+                m = regex.fullmatch(quantity)
                 if not m:
                     continue
                 if key == "shape":
@@ -57,11 +78,34 @@ def scan(pages):
                 if (value >= 0 if key.startswith("stock_allowance_") else value > 0) and value <= (1e7 if key == "mass" else 50000):
                     add(key, value, page, line)
     distinct = {k: next(iter(v.values())) for k, v in pool.items() if len(v) == 1}
-    conflicts = {k for k, v in pool.items() if len(v) != 1}
+    conflicts = {k for k, v in pool.items() if len(v) != 1} | set(blocked)
+    for k in conflicts:
+        distinct.pop(k, None)
     if complex_shape and distinct.get("shape", {}).get("value") == SOLID:
         distinct.pop("shape")
         conflicts.add("shape")
     return distinct, conflicts, complex_shape
+
+
+def printed_facts(drawing):
+    """Only labelled mass with units and an unambiguous material reach automatic selection."""
+    pages = drawing.get("geometry_pages", drawing["pages"])
+    materials = {}
+    mass_lines = []
+    for page, text in enumerate(pages, 1):
+        for raw in text.splitlines():
+            line = " ".join(raw.split()).strip(" .")
+            if match := MATERIAL.fullmatch(line):
+                materials.setdefault(match[1].casefold(), (match[1], page))
+            elif ROWS["mass"].fullmatch(table_quantity(line) or line):
+                mass_lines.append(line)
+    blocked = drawing.get("geometry_hold", ())
+    material_conflict = len(materials) > 1 or "material" in blocked
+    value, page = next(iter(materials.values())) if len(materials) == 1 and not material_conflict else (None, None)
+    # Reuse the same unit conversion, numeric bounds and conflict checks as step 1.
+    quantities, _, _ = scan(mass_lines, blocked=blocked)
+    return {"material": value, "material_page": page, "material_conflict": material_conflict,
+            "mass_kg": quantities.get("mass", {}).get("value")}
 
 
 def ocr_material(vision):

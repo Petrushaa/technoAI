@@ -27,14 +27,15 @@ def summary_workbook(ws, pid):
             ["Деталь", "Операция", "Наименование", "Станок", "То, мин", "Тв, мин", "а, %", "Тшт, мин", "Тпз, мин",
              "Тшт-к, мин", "Статус Тшт", "Статус Тпз"]]
     rows = []
+    machines = {m["key"]: m for m in ws.plant_for(pid).all("machine")} if ov["parts"] else {}
     for part in ov["parts"]:
         st = ws.state(pid, part["id"])
         f8 = st["steps"].get("8", {}).get("fields", {})
-        f7 = st["steps"].get("7", {}).get("fields", {})
+        f3 = st["steps"].get("3", {}).get("fields", {})
         for op in ws.operations(pid, part["id"], st):
             o = op["id"]
             g = lambda k: (f8.get(f"{o}:{k}") or {}).get("value")
-            machine = ((f7.get(f"{o}:line") or {}).get("parts") or {}).get("machine") or {}
+            machine = machines.get((f3.get(f"{o}:choice") or {}).get("value"), {})
             rows.append([part["title"], op["number"], op["title"], machine.get("model") or "", g("to"), g("tv"), g("a"),
                          g("tsht"), g("tpz"), g("tshtk"),
                          STATUS.get((f8.get(f"{o}:tsht") or {}).get("status"), "не посчитано"),
@@ -61,9 +62,11 @@ def part_workbook(ws, pid, part):
         rows = [["Поле", "Значение", "Ед.", "Состояние", "Было", "Источник", "Формула", "Причина пустого"]]
         for f in v["fields"]:
             val = f["value"]
-            if f["kind"] in ("machine", "tool") and f.get("options"):
+            if f["kind"] == "machine" and f.get("machine_label"):
+                val = f["machine_label"]
+            elif f["kind"] in ("machine", "tool") and f.get("options"):
                 val = next((c["label"] for c in f["options"] if c["key"] == val), val)
-            rows.append([f["label"], val, f.get("unit") or "", ("требует повторной сверки" if f.get("recheck") else STATUS.get(f["status"], f["status"])), f.get("was"),
+            rows.append([f["label"], val, f.get("unit") or "", ("требует повторной сверки" if f.get("recheck") or f.get("plant_issue") else STATUS.get(f["status"], f["status"])), f.get("was"),
                          _src(f), f.get("formula") or "", f.get("reason") or ""])
         sheets.append((f"{n} {title_}"[:31], rows))
     return xlsx(sheets)

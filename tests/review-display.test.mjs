@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {fieldDisplayStatus as status, routeDisplayText} from "../web/app/ws/review-display.mjs";
+import {fieldDisplayStatus as status, noOpenProblemsText, routeDisplayText} from "../web/app/ws/review-display.mjs";
+
+test("no open questions does not imply review completion, and reports all parts", () => {
+  assert.equal(noOpenProblemsText({steps_confirmed: 0, steps_total: 8}), "Открытых вопросов нет. Сверено 0 из 8 этапов.");
+  assert.equal(noOpenProblemsText({steps_confirmed: 10, steps_total: 16}), "Открытых вопросов нет. Сверено 10 из 16 этапов.");
+  assert.match(noOpenProblemsText({steps_confirmed: 0, steps_total: 0}), /Добавьте чертежи/);
+});
 
 test("historical confirmations and proposed values never look like live approval", () => {
   assert.deepEqual(status({status:"confirmed"}, "confirmed"), {tone:"confirmed",text:"Сверено"});

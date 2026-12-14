@@ -1,11 +1,12 @@
 "use client";
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {createSaveQueue} from "./ws/save-queue.mjs";
+import {createProjectSelection} from "./ws/project-selection.mjs";
 import Icon from "./ws/icons";
 import StepView from "./ws/step";
 import {StockView, MachinesView} from "./ws/plant";
 import {StartView, Overview, TaskView, ReleaseView, NormsView, DrawingView, Palette, FilesView, ProblemsView} from "./ws/views";
-import {get, post, upload, setProject} from "./api.mjs";
+import {get, patch, post, upload, setProject} from "./api.mjs";
 
 const LAST = "technoai-project";
 const THEME = "technoai-theme";
@@ -61,8 +62,10 @@ function UnsavedDialog({onCancel, onDiscard}) {
 export default function Page() {
   const [pref, setPref] = useTheme();
   const [projects, setProjects] = useState([]);
-  const [pid, setPid] = useState(null);
   const [ov, setOv] = useState(null);
+  const pid = ov?.project.id;
+  const selection = useRef(null);
+  if (!selection.current) selection.current = createProjectSelection();
   const [agentInfo, setAgentInfo] = useState(null);
   useEffect(() => { get("/api/ws/agent").then(setAgentInfo).catch(() => setAgentInfo({configured: false})); }, []);
   const [view, setView] = useState(null);
@@ -78,6 +81,7 @@ export default function Page() {
   const saveQueue = useRef(null);
   if (!saveQueue.current) saveQueue.current = createSaveQueue();
   const [pendingNav, setPendingNav] = useState(null);
+  const [draftEpoch, setDraftEpoch] = useState(0);
   const transitionId = useRef(0);
   const trackSave = useCallback(fn => saveQueue.current.add(fn), []);
   const hasDirty = useCallback(() => dirty.current.size > 0, []);
@@ -98,11 +102,21 @@ export default function Page() {
     return () => removeEventListener("beforeunload", h);
   }, []);
 
-  const refresh = useCallback(async (id = pid) => {
-    if (!id) return;
-    try { setOv(await get(`/api/ws/projects/${id}`)); }
-    catch (e) { toast(e.message, true); }
-  }, [pid]);
+  const refresh = useCallback(async () => {
+    try { return await selection.current.update(pid, id => get(`/api/ws/projects/${id}`), setOv); }
+    catch (e) { toast(e.message, true); return false; }
+  }, [pid, toast]);
+
+  const openProject = useCallback(async id => {
+    try {
+      return await selection.current.open(id, key => get(`/api/ws/projects/${key}`), snapshot => {
+        setProject(snapshot.project.id);
+        try { localStorage.setItem(LAST, snapshot.project.id); } catch {}
+        setOv(snapshot);
+        setView({type: "overview"});
+      });
+    } catch (e) { toast(e.message, true); return false; }
+  }, [toast]);
 
   useEffect(() => {
     const waitApi = async () => {
@@ -116,32 +130,31 @@ export default function Page() {
       try { last = localStorage.getItem(LAST); } catch {}
       if (last && list.some(p => p.id === last)) return openProject(last);
     }).catch(e => toast(e.message, true)).finally(() => setReady(true));
-  }, []);
+  }, [openProject, toast]);
 
   /** Переход между экранами. Несохранённые правки не теряем молча. */
   const go = useCallback(async (v, then) => {
     const id = ++transitionId.current;
     await saveQueue.current.idle();
     if (id !== transitionId.current) return;
-    const commit = () => {
-      dirty.current.clear(); setDirtyCount(0);
+    const commit = (discard = false) => {
+      if (id !== transitionId.current) return;
+      if (discard) {
+        dirty.current.clear(); setDirtyCount(0);
+        // Selecting an already open section otherwise reuses its local draft.
+        setDraftEpoch(epoch => epoch + 1);
+      }
       setView(v); setSideOpen(false); then?.();
     };
-    if (dirty.current.size) setPendingNav(() => commit);
+    if (dirty.current.size) setPendingNav(() => () => commit(true));
     else commit();
   }, []);
 
-  const openProject = async id => {
-    setProject(id);
-    setPid(id);
-    try { localStorage.setItem(LAST, id); } catch {}
-    setOv(await get(`/api/ws/projects/${id}`));
-    setView({type: "overview"});
-  };
   const leaveProject = () => go(null, () => {
-    setOv(null); setPid(null); setProject(null);
+    selection.current.clear();
+    setOv(null); setProject(null);
     try { localStorage.removeItem(LAST); } catch {}
-    get("/api/ws/projects").then(setProjects);
+    get("/api/ws/projects").then(setProjects).catch(e => toast(e.message, true));
   });
   const archiveProject = async id => {
     await post(`/api/ws/projects/${encodeURIComponent(id)}/archive`, {confirmed: true});
@@ -158,14 +171,14 @@ export default function Page() {
     const o = await post("/api/ws/projects", {name});
     saveDeleteKey(o);
     setProjects(await get("/api/ws/projects"));
-    await openProject(o.project.id);
+    if (!await openProject(o.project.id)) return;
     toast("Проект создан. Нажмите «Рассчитать черновики по всем деталям».");
   };
   const createFromFiles = async (name, files) => {
     const o = await upload("/api/ws/projects/upload", files, {name});
     saveDeleteKey(o);
     setProjects(await get("/api/ws/projects"));
-    await openProject(o.project.id);
+    if (!await openProject(o.project.id)) return;
     const refused = o.upload.refused.map(x => `${x.name}: ${x.why}`).join(" ");
     toast(o.parts.length ? `Распознано деталей: ${o.parts.length}. Нажмите «Рассчитать черновики по всем деталям».${refused ? " Не взяты: " + refused : ""}`
       : "Чертежей среди файлов не нашлось. Добавьте PDF в разделе «Файлы проекта». " + refused, !o.parts.length || !!refused);
@@ -182,7 +195,7 @@ export default function Page() {
     const f = ov?.files.find(x => x.name === s.file);
     const id = s.file_id || f?.id;
     if (!id) { toast("Файл источника не найден в проекте.", true); return; }
-    go({type: "drawing", part: id, file: s.file, page: s.page || 1, excerpt: s.excerpt, back: view});
+    go({type: "drawing", part: id, file: s.file, page: s.page || 1, excerpt: s.excerpt, warnings: s.warnings, back: view});
   };
   const runAll = async () => {
     if (batchRunning.current || !pid) return;
@@ -194,7 +207,8 @@ export default function Page() {
           toast("Сначала сохраните или исправьте изменения на открытом этапе.", true);
           return;
         }
-        setOv(await post(`/api/ws/projects/${pid}/run`));
+        const updated = await selection.current.update(pid, id => post(`/api/ws/projects/${id}/run`), setOv, {mutation: true});
+        if (!updated) return;
         setCalculationVersion(v => v + 1);
         toast("Черновики обновлены. Сверьте этапы и ответьте на вопросы.");
       });
@@ -248,7 +262,7 @@ export default function Page() {
       case "overview": return <Overview ov={ov} running={running} onRunAll={runAll} onOpenPart={openPart} onOpenStep={openStep}
         onProblems={() => go({type: "problems"})} onGo={type => go({type})}/>;
       case "problems": return <ProblemsView ov={ov} onOpenStep={openStep} onTask={() => go({type: "task"})}/>;
-      case "step": return <StepView key={[pid, view.part, view.n].join(":")} pid={pid} part={view.part} n={view.n} focus={focus} setDirty={setDirty} hasDirty={hasDirty} trackSave={trackSave} toast={toast}
+      case "step": return <StepView key={[pid, view.part, view.n, draftEpoch].join(":")} pid={pid} part={view.part} n={view.n} focus={focus} setDirty={setDirty} hasDirty={hasDirty} trackSave={trackSave} toast={toast}
         parts={ov.parts} onPart={openPart} calculationVersion={calculationVersion} batchRunning={running}
         onGo={(n, field) => n === "release" ? go({type: "release"}) : openStep(view.part, n, field)}
         captureAdvance={() => {
@@ -263,11 +277,13 @@ export default function Page() {
         onCatalogFiles={() => go({type: "files"})} refreshOverview={() => refresh()}/>;
       case "stock": return <StockView toast={toast} onChanged={() => refresh()}/>;
       case "machines": return <MachinesView toast={toast} onChanged={() => refresh()} onOpenSource={openSource}/>;
-      case "task": return <TaskView ov={ov} toast={toast} onChanged={() => refresh()}/>;
-      case "files": return <FilesView ov={ov} toast={toast} onChanged={() => refresh()} onOpen={f => openSource({file: f.name, file_id: f.id})}/>;
+      case "task": return <TaskView key={`${pid}:${draftEpoch}`} ov={ov} toast={toast} trackSave={trackSave} setDirty={setDirty}
+        onSaveBatch={batch => selection.current.update(pid, id => patch(`/api/ws/projects/${id}`, {batch}), setOv, {mutation: true})}/>;
+      case "files": return <FilesView ov={ov} toast={toast} onChanged={() => refresh()}
+        onOpen={(f, warnings) => openSource({file: f.name, file_id: f.id, warnings})}/>;
       case "release": return <ReleaseView ov={ov}/>;
       case "norms": return <NormsView/>;
-      case "drawing": return <DrawingView tab={view} pid={pid} onBack={view.back ? () => go(view.back) : null}/>;
+      case "drawing": return <DrawingView tab={view} pid={pid} warnings={view.warnings ?? ov.warnings} onBack={view.back ? () => go(view.back) : null}/>;
       default: return null;
     }
   };

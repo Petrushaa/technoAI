@@ -6,17 +6,15 @@ from hashlib import sha256
 from io import BytesIO
 import json
 from pathlib import Path
-from threading import Lock
 
 from . import blank_vision, openai_agent
+from .vector_pdf import PDFIUM_LOCK as _RENDER_LOCK
 
 MAX_PAGES = 3
 MAX_BYTES = 24 * 1024 * 1024
 MAX_SIDE = 2200
 MAX_TEXT = 3000
 MAX_FIELDS = 100
-# PDFium API is not thread-safe, even across different document handles.
-_RENDER_LOCK = Lock()
 KINDS = (
     "designation", "name", "material", "mass", "scale", "dimension",
     "thread", "tolerance", "roughness", "technical_requirement",

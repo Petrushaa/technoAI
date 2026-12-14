@@ -3,6 +3,13 @@ import assert from "node:assert/strict";
 import {DELETE} from "../web/app/backend/[...path]/route.js";
 
 test("the project-delete key is forwarded only to deletion of a project itself", async (t) => {
+  // The HTTP call is mocked; do not inherit an active app's port or the test launcher port 0.
+  const previousPort = process.env.TECHNOAI_API_PORT;
+  process.env.TECHNOAI_API_PORT = "18010";
+  t.after(() => {
+    if (previousPort === undefined) delete process.env.TECHNOAI_API_PORT;
+    else process.env.TECHNOAI_API_PORT = previousPort;
+  });
   const calls = [];
   t.mock.method(globalThis, "fetch", async (url, opts) => {
     calls.push({path: url.pathname, key: opts.headers.get("x-project-delete-key")});

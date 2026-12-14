@@ -1,8 +1,10 @@
 "use client";
-import {useEffect, useRef, useState} from "react";
+import {useCallback, useEffect, useRef, useState} from "react";
 import {reviewTarget, focusReviewField} from "./review-links.mjs";
 import {aiAction} from "./ai-action.mjs";
 import {readNumberEntry} from "./number-entry.mjs";
+import {useDraftInput} from "./use-draft-input.mjs";
+import {routeKindChanges} from "./route-edits.mjs";
 import {confirmationDestination} from "./stage-navigation.mjs";
 import {fieldDisplayStatus, routeDisplayText} from "./review-display.mjs";
 import StepQuestion from "./step-question";
@@ -57,28 +59,13 @@ function NumberInput({f, onSave, setDirty}) {
   const instruction = f.id.endsWith(":instruction");
   const display = value => instruction ? routeDisplayText(value) : value;
   const saved = display("n_actual" in f ? f.n_actual ?? "" : f.value ?? "");
-  const [v, setV] = useState(saved);
   const [inputError, setInputError] = useState("");
-  const orig = useRef(saved);
-  const draft = useRef(saved);
-  const pending = useRef(null);
-  const mark = value => {
-    draft.current = value;
-    setInputError("");
-    setV(value);
-    setDirty(f.id, String(value) !== String(orig.current));
-  };
-  useEffect(() => () => setDirty(f.id, false), [setDirty, f.id]);
-  useEffect(() => {
-    if (!pending.current && String(draft.current) === String(orig.current)) {
-      orig.current = saved;
-      draft.current = saved;
-      setV(saved);
-    }
-  }, [saved]);
+  const onDirty = useCallback(dirty => setDirty(f.id, dirty), [setDirty, f.id]);
+  const draft = useDraftInput(saved, onDirty);
+  const v = draft.value;
+  const mark = value => { setInputError(""); draft.edit(value); };
   const save = () => {
-    if (pending.current || String(draft.current) === String(orig.current)) return;
-    const sent = draft.current;
+    const sent = draft.current();
     const positive = ["blank_d", "blank_l", "part_d", "part_l", "mass_density"].includes(f.id) || /:(d|l|i|s|v|n)$/.test(f.id);
     const integer = /:i$/.test(f.id);
     const parsed = f.kind === "number" ? readNumberEntry(sent, {positive, integer}) : {ok: true, value: sent === "" ? null : sent};
@@ -87,20 +74,10 @@ function NumberInput({f, onSave, setDirty}) {
         positive ? "Введите число больше нуля без букв и единиц." : "Введите неотрицательное число без букв и единиц.");
       return;
     }
-    const job = onSave(f.id, parsed.value, result => {
+    draft.submit(commit => onSave(f.id, parsed.value, result => {
       const field = result?.fields?.find(x => x.id === f.id);
-      if (!field) return;
-      const committed = display("n_actual" in field ? field.n_actual ?? "" : field.value ?? "");
-      const unchanged = String(draft.current) === String(sent);
-      orig.current = committed;
-      if (unchanged) {
-        draft.current = committed;
-        setV(committed);
-      }
-      setDirty(f.id, String(draft.current) !== String(orig.current));
-    });
-    pending.current = job;
-    void job.finally(() => { pending.current = null; });
+      if (field) commit(display("n_actual" in field ? field.n_actual ?? "" : field.value ?? ""));
+    }));
   };
   const isNum = f.kind === "number";
   if (f.context_only || instruction) {
@@ -110,16 +87,23 @@ function NumberInput({f, onSave, setDirty}) {
       onChange={e => mark(e.target.value)} onBlur={save}/>;
   }
   if (f.options && f.kind === "text" && !f.options[0]?.key) {
-    return <select className="inp text" value={v} aria-label={f.label}
+    const select = <select className="inp text" value={v} aria-label={f.label}
       onChange={e => { mark(e.target.value); save(); }} onBlur={save}>
+      {f.id === "blank_type" && v === "" && <option value="" disabled>Не задано</option>}
       {[...new Set([v, ...f.options])].filter(x => x !== "").map(o => <option key={o}>{o}</option>)}
     </select>;
+    if (f.id !== "blank_type" || !f.geometry_stale_file) return select;
+    return <div className="choice">
+      {select}
+      <button className="btn small" type="button" disabled={draft.saving}
+        onClick={() => { mark(""); save(); }}>Очистить для пересчёта</button>
+    </div>;
   }
   return <><input className={"inp " + (isNum ? "num" : "text") + (v === "" ? " empty" : "")} aria-label={"n_actual" in f ? f.label.slice(0, 3) + " Фактические обороты n" : f.label}
     inputMode={isNum ? "decimal" : undefined} value={v}
     placeholder={"n_actual" in f ? "Введите обороты" : isNum ? "—" : "Не задано"}
     aria-invalid={inputError ? true : undefined} onChange={e => mark(e.target.value)}
-    onBlur={save} onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); if (e.key === "Escape") mark(orig.current); }}/>
+    onBlur={save} onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); if (e.key === "Escape") mark(draft.committed()); }}/>
     {inputError && <span className="reason" role="alert">{inputError}</span>}</>;
 }
 
@@ -212,7 +196,7 @@ function FieldRow({f, act, onOpen, setDirty, flash, stepState}) {
 
 const renumber = l => l.map((o, i) => ({...o, number: String((i + 1) * 5).padStart(3, "0")}));
 
-function OpsEditor({ops, onSave, setDirty}) {
+function OpsEditor({ops, kinds = [], onSave, setDirty}) {
   const [list, setList] = useState(ops);
   const [busy, setBusy] = useState(false);
   const [drag, setDrag] = useState(null);   // {from, to, dy}
@@ -220,7 +204,10 @@ function OpsEditor({ops, onSave, setDirty}) {
   const listRef = useRef(null);
   useEffect(() => setList(ops), [JSON.stringify(ops)]);
   const dirty = JSON.stringify(list) !== JSON.stringify(ops);
-  useEffect(() => { setDirty("ops", dirty); return () => setDirty("ops", false); }, [dirty]);
+  const {needsKind, resetsData} = routeKindChanges(ops, list, kinds);
+  const previouslyTyped = new Set(ops.filter(o => o.kind).map(o => o.id));
+  const blocked = needsKind.length > 0;
+  useEffect(() => { setDirty("ops", dirty); return () => setDirty("ops", false); }, [dirty, setDirty]);
   const upd = (i, k, v) => !busy && setList(l => l.map((o, j) => j === i ? {...o, [k]: v} : o));
   const move = (from, to) => !busy && setList(l => {
     if (from === to || to < 0 || to >= l.length) return l;
@@ -281,15 +268,33 @@ function OpsEditor({ops, onSave, setDirty}) {
           <button role="menuitem" type="button" disabled={i === list.length - 1} onClick={() => place(i, list.length - 1)}>В конец</button>
         </div>}
         <input className="inp num" aria-label="Номер операции" disabled={busy} value={o.number} onChange={e => upd(i, "number", e.target.value)}/>
-        <input className="inp text" aria-label="Наименование операции" disabled={busy} value={o.title} onChange={e => upd(i, "title", e.target.value)}/>
+        <div className="op-content">
+          <input className="inp text" aria-label="Наименование операции" disabled={busy} value={o.title} onChange={e => upd(i, "title", e.target.value)}/>
+          {kinds.length > 0 && <label className="op-kind">
+            <span>Вид</span>
+            <select className="inp" aria-label={"Вид операции " + o.number} disabled={busy} value={o.kind || ""}
+              aria-invalid={needsKind.includes(o.id) || undefined}
+              onChange={e => upd(i, "kind", e.target.value)}>
+              {!previouslyTyped.has(o.id) && <option value="">Не выбран</option>}
+              {kinds.map(({key, label}) => <option key={key} value={key}>{label}</option>)}
+            </select>
+          </label>}
+        </div>
         <button className="btn small danger" type="button" title="Удалить" aria-label={"Удалить операцию " + o.number} disabled={busy} onClick={() => setList(l => renumber(l.filter((_, j) => j !== i)))}><Icon name="trash"/></button>
       </li>)}
     </ol>
     <div className="ops-foot">
-      <button className="btn" type="button" disabled={busy} onClick={() => setList(l => renumber([...l, {id: "op" + Date.now().toString(36), number: "", title: "Новая операция", origin: "user"}]))}>
+      {!kinds.length && <span className="reason">Список видов операций не загружен.</span>}
+      <button className="btn" type="button" disabled={busy || !kinds.length}
+        onClick={() => setList(l => renumber([...l, {id: "op" + Date.now().toString(36), number: "", title: "Новая операция", origin: "user", kind: ""}]))}>
         <Icon name="plus"/>Добавить операцию</button>
-      <button className="btn primary" type="button" disabled={!dirty || busy} onClick={async () => { setBusy(true); try { await onSave(list); } finally { setBusy(false); } }}>
-        Сохранить маршрут</button>
+      <button className="btn primary" type="button" disabled={!dirty || busy || blocked}
+        aria-describedby={blocked ? "ops-needs-kind" : resetsData.length ? "ops-resets-data" : undefined}
+        onClick={async () => { setBusy(true); try { await onSave(list); } finally { setBusy(false); } }}>
+        {resetsData.length ? "Сохранить и сбросить данные" : "Сохранить маршрут"}</button>
+      {blocked && <span className="reason" id="ops-needs-kind">Выберите допустимый вид для отмеченных операций.</span>}
+      {resetsData.length > 0 && <span className="reason" id="ops-resets-data">
+        Смена вида сбросит данные этапов 3–8 только у операций {list.filter(o => resetsData.includes(o.id)).map(o => o.number).join(", ")}.</span>}
       {dirty && <span className="reason">Маршрут изменён и ещё не сохранён</span>}
     </div>
   </section>;
@@ -611,7 +616,7 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, capt
           <button className="btn primary big" type="button" disabled={!!busy} onClick={compute}>
             {busy === "compute" ? <span className="spin" aria-hidden="true"/> : <Icon name="play"/>}{STEP_VERB[n]}</button>
         </section> : <>
-          {n === 2 && <OpsEditor ops={view.operations} setDirty={setDirty}
+          {n === 2 && <OpsEditor ops={view.operations} kinds={view.operation_kinds} setDirty={setDirty}
             onSave={list => trackSave(async () => {
               const result = await run("ops", () => put(`${base}/operations`, {operations: list}));
               if (result) setDirty("ops", false);

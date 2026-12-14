@@ -61,6 +61,28 @@ STEP_TITLE = {n: t for n, _, t in STEPS}
 NO_TABLE = ("Нормативная таблица для этого перехода в программу не внесена. "
             "Введите значение и укажите источник или оставьте пустым.")
 CUTTING_OPS = ("turn", "bore", "mill", "thread", "spline", "finish")
+NORM_INPUTS = ("to", "tv", "a", "tpz")
+OP_KIND_LABELS = {
+    "blank": "Получение заготовки",
+    "turn": "Точение",
+    "mill": "Фрезерование",
+    "bore": "Сверление и расточка",
+    "thread": "Резьбонарезание",
+    "spline": "Обработка шлицев",
+    "heat": "Термообработка",
+    "finish": "Шлифование и отделка",
+    "control": "Контроль",
+}
+OP_KIND_REQUIRED = "Выберите вид операции в редакторе маршрута на этапе 2."
+
+
+def operation_kind(op):
+    """Legacy predefined IDs encode their kind; arbitrary IDs do not."""
+    kind = op.get("kind")
+    if kind in OP_KIND_LABELS:
+        return kind
+    return op["id"] if op["id"] in OP_KIND_LABELS else None
+
 
 # Какие станки подходят под операцию: (виды станков, ключевые слова для приоритета)
 OP_MACHINES = {
@@ -114,21 +136,28 @@ def fmt(v, digits=2):
 
 
 # ---------------- чертёж ----------------
+_THREAD_SIZE = r"(?<!\w)[mм]\s*([0-9]{1,3})(?:\s*[xх×]\s*([0-9]{1,2}(?:[.,][0-9]{1,6})?))?"
+_THREAD_ON_DRAWING = re.compile(_THREAD_SIZE + r"\s*[-–—]\s*[0-9]{1,2}\s*[hнg](?!\w)", re.I)
+_THREAD_ON_STOCK = re.compile(_THREAD_SIZE + r"(?![\w×]|[.,][0-9]|\s*[xх×]\s*[0-9])", re.I)
+
+
+def metric_thread_sizes(pattern, text):
+    pairs = set()
+    for diameter, pitch in pattern.findall(text):
+        step = Decimal(pitch.replace(",", ".")).normalize() if pitch else None
+        if int(diameter) > 0 and (step is None or step > 0):
+            pairs.add((int(diameter), step))
+    return pairs
+
+
 def drawing_facts(d):
     text = " ".join(d["pages"])
-    facts = {}
-    m = re.search(r"(Сталь\s+\S+\s+ГОСТ\s+[\d-]+|ВЧ\s?\d+\s+ГОСТ\s+[\d-]+|СЧ\s?\d+\s+ГОСТ\s+[\d-]+)", text)
-    facts["material"] = re.sub(r"\s+", " ", m.group(1)) if m else None
-    material = facts["material"]
-    facts["material_page"] = next((i for i, page in enumerate(d["pages"], 1)
-                                   if material and material in " ".join(page.split())), None)
-    m = re.search(r"(\d+,\d+)\s*(?:Борисов|[А-ЯЁ][а-яё]+\s[А-ЯЁ]\.)", text)
-    facts["mass_kg"] = num(m.group(1)) if m else None
+    facts = part_geometry.printed_facts(d)
     m = re.search(r"Точность отливки\s+([\d\-]+)\s+см\s+([\d,]+)", text)
     facts["casting_accuracy"] = f"{m.group(1)}, смещение {m.group(2)} мм" if m else None
-    facts["threads"] = sorted(set(re.sub(r"\s", "", x) for x in
-                                  re.findall(r"M\s?(\d+(?:\s?[хx]\s?\d+(?:,\d+)?)?)\s?-\s?\d+\s?[НH]", text)),
-                              key=lambda s: num(s.split("х")[0].split("x")[0]) or 0)
+    sizes = {size for page in d["pages"] for size in metric_thread_sizes(_THREAD_ON_DRAWING, page)}
+    facts["threads"] = [f"{d}" if step is None else f'{d}х' + format(step, "f").replace(".", ",")
+                        for d, step in sorted(sizes, key=lambda x: (x[0], x[1] or 0))]
     m = re.search(r"(\d+)\s*\.\.\.\s*(\d+)\s*HR", text)
     facts["hardness"] = f"{m.group(1)}…{m.group(2)} HRC" if m else None
     facts["nitriding"] = "азотир" in text.lower()
@@ -156,6 +185,18 @@ def field(fid, label, value=None, unit="", source=None, status=None, reason=None
     return {"id": fid, "label": label, "value": value, "unit": unit, "source": source, "status": status,
             "reason": reason if value in (None, "") else None, "kind": kind, "required": required,
             "op": op, "formula": formula, "options": options, "editable": editable}
+
+
+def missing_required(f, stage):
+    if not f.get("required"):
+        return False
+    if f.get("source_conflict") and (f["value"] in (None, "") or f["status"] == "skipped"):
+        return True
+    if stage == 1 and f["id"] == "mass" and (mass := num(f["value"])) is not None and mass <= 0:
+        return True
+    if f["status"] == "skipped":
+        return stage in (7, 8)
+    return f["value"] in (None, "")
 
 
 def src(file=None, where=None, excerpt=None, page=None, file_id=None):
@@ -254,9 +295,12 @@ class Workspace:
                     drawn = f.get("drawing_ocr") or (f.get("source") or {}).get("file_id") == old_file["id"]
                     if drawn and f["status"] == "confirmed" and f["id"] in {
                             "mass", "part_d", "part_l", "mass_shape", "mass_density",
-                            "stock_allowance_d", "stock_allowance_l", "blank_d", "blank_l", "blank_section"}:
+                            "stock_allowance_d", "stock_allowance_l", "blank_d", "blank_l", "blank_section",
+                            "material", "blank_type"}:
                         f.update(geometry_stale_file=True, provisional=True,
                                  recheck="Чертёж заменён. Очистите значение для нового расчёта или введите проверенное значение.")
+                        evidence = (f.get("source") or {}).get("excerpt") or str(f["value"])
+                        f["source"] = src(None, "Предыдущая версия чертежа", evidence)
                     elif f.get("drawing_ocr"):
                         f.update(value=None, status="empty", source=None,
                                  reason="Чертёж заменён. Распознайте его заново.", auto_value=None)
@@ -481,24 +525,28 @@ class Workspace:
         st = st or self.state(pid, part)
         custom = st["steps"].get("2", {}).get("ops")
         if custom is not None:
-            return custom
+            return [{**op, "kind": operation_kind(op)} for op in custom]
         route = self.route(part)
-        return [{"id": op["id"], "number": op["number"], "title": op["title"], "origin": "program"}
-                for op in route["operations"]]
+        return [{"id": op["id"], "number": op["number"], "title": op["title"], "origin": "program",
+                 "kind": operation_kind(op)} for op in route["operations"]]
 
     # ---------- расчёт шагов ----------
-    def compute(self, pid, part, n, st=None):
+    def compute(self, pid, part, n, st=None, *, reopen_review=False):
         st = st or self.state(pid, part)
         d, data, facts, ptype = self.part_info(pid, part)
         params = self.project_row(pid)["params"]
         step = st["steps"].setdefault(str(n), {"fields": {}})
+        if reopen_review and self.earlier_changed(st, n, step.get("confirmed_at")):
+            # Remove the old date on explicit recompute so the UI can offer fresh confirmation.
+            # Actual field and catalog conflicts are evaluated separately and still block it.
+            step["confirmed_at"] = None
         old = step.get("fields", {})
         fresh = getattr(self, f"_step{n}")(pid, part, d, data, facts, ptype, params, st)
         merged = {}
         for f in fresh:
             prev = old.get(f["id"])
             if n == 1 and prev and prev.get("geometry_stale_file") and prev["status"] == "confirmed":
-                merged[f["id"]] = {**prev, "required": f["required"]}
+                merged[f["id"]] = {**prev, "required": f["required"], "options": f.get("options")}
             elif n == 1 and prev and prev.get("geometry_sig") and prev["status"] == "confirmed":
                 if prev.get("geometry_sig") != f.get("geometry_sig"):
                     f = {**prev, "required": f["required"], "provisional": True,
@@ -511,11 +559,14 @@ class Workspace:
                     and not (n == 1 and prev.get("drawing_ocr", {}).get("basis") == "part_envelope"):
                 keep = {**f, "value": prev["value"], "status": prev["status"], "was": prev.get("was"),
                         "note": prev.get("note"), "reason": prev.get("reason") if prev["value"] in (None, "") else None}
-                if prev["status"] == "confirmed" and prev.get("auto_value") != f["value"] and f["value"] is not None \
+                if f["kind"] != "machine" and prev["status"] == "confirmed" and prev.get("auto_value") != f["value"] and f["value"] is not None \
                         and prev.get("auto_value") is not None:
                     keep["recheck"] = "Программа теперь предлагает другое значение: " + str(f["value"])
                 keep["auto_value"] = prev.get("auto_value", f["value"])
-                if prev.get("ai_draft"):
+                skipped_norm = n == 8 and f["id"].rsplit(":", 1)[-1] in NORM_INPUTS and prev["status"] == "skipped"
+                if skipped_norm:
+                    keep.update(value=None, reason=prev.get("reason"), source=None, note=None)
+                if prev.get("ai_draft") and not skipped_norm:
                     keep["ai_draft"] = prev["ai_draft"]
                     keep["source"] = prev["source"]
                 if n == 1 and (f["id"] in {"mass", "part_d", "part_l", "mass_shape", "mass_density",
@@ -548,22 +599,36 @@ class Workspace:
                         and prev.get("input_sig") == f.get("input_sig") and not f.get("provisional"):
                     f = {**f, "status": "confirmed"}
                 merged[f["id"]] = {**f, "auto_value": f["value"]}
-        step["fields"] = merged
+        refresh_machine_route = False
         if n == 3:
+            catalog = {m["key"]: m for m in self.plant.all("machine")}
+            for fid, f in merged.items():
+                if f["kind"] == "machine":
+                    selected = catalog.get(f["value"])
+                    prev = old.get(fid)
+                    if prev and f["value"] == prev["value"] and self.machine_identity_changed(st, prev, selected):
+                        if f["status"] == "confirmed":
+                            f["status"] = "edited"
+                        step["confirmed_at"] = None
+                        refresh_machine_route = True
+                    # The verified selection, not the top ranking, supplies the provenance.
+                    f["source"] = selected.get("source") if selected else None
+                    f["machine_identity"] = self.machine_identity(selected)
             _, step["equipment_sig"] = self.equipment_state()
+        step["fields"] = merged
         if n == 5:
             step["stock_revision"] = self._kit_plant.revision("stock")
         step["order"] = [f["id"] for f in fresh]
         step["computed_at"] = now()
         step["updated_at"] = step["computed_at"]
         self.save(pid, part, st)
-        return st
+        return self.compute(pid, part, 7, st) if refresh_machine_route and "7" in st["steps"] else st
 
     def run_all(self, pid):
         for part in self.part_ids(pid):
             st = self.state(pid, part)
             for n, _, _ in STEPS:
-                st = self.compute(pid, part, n, st)
+                st = self.compute(pid, part, n, st, reopen_review=True)
 
     def value(self, st, n, fid):
         f = st["steps"].get(str(n), {}).get("fields", {}).get(fid)
@@ -584,7 +649,10 @@ class Workspace:
         def capabilities(section, excerpt=None):
             return src(caps, section, excerpt, file_id=caps_id) if caps else None
         material_field = field("material", "Материал", material, "", dsrc, kind="text", required=True)
-        if not material and optical:
+        if facts.get("material_conflict"):
+            material_field.update(reason="На чертеже разные обозначения материала. Уточните исполнение.",
+                                  source_conflict=True)
+        if not material and optical and not facts.get("material_conflict"):
             material_field.update(value=optical["value"], status="agent", drawing_ocr={**optical, "basis": "explicit_reading"},
                                   source=src(d["name"], "С чертежа (ИИ, нужна сверка)", optical["evidence"], optical["page"], d["id"]))
         out = [material_field]
@@ -632,7 +700,8 @@ class Workspace:
 
     def _geometry_stage(self, d, facts, ptype, st):
         old = st["steps"].get("1", {}).get("fields", {})
-        local, conflicts, complex_shape = part_geometry.scan(d["pages"])
+        unchecked = d.get("geometry_hold", ())
+        local, conflicts, complex_shape = part_geometry.scan(d.get("geometry_pages", d["pages"]), blocked=unchecked)
         vision = st.get("drawing_vision") or {}
         if vision.get("document_hash") != d.get("sha256"):
             vision = {}
@@ -646,7 +715,8 @@ class Workspace:
             elif k in local:
                 candidates[k] = {**local[k], "basis": "explicit_blank", "local": True}
         section = candidates.get("blank_section")
-        if section and candidates.get("blank_d"):
+        section_conflict = bool(section and candidates.get("blank_d"))
+        if section_conflict:
             # Contradictory cross sections prevent an automatic stock assignment.
             candidates = {}
         has_section = bool(section) or bool(old.get("blank_section", {}).get("value")
@@ -697,6 +767,8 @@ class Workspace:
         mass_explicit = local.get("mass") or ({"optical": True, **optical_mass} if optical_mass else None)
         blocked_mass = "mass" in conflicts or (mass_conflict and not local.get("mass"))
         mass = read_field("mass", "Масса детали", None if blocked_mass else mass_explicit, "кг", required=True)
+        if blocked_mass:
+            mass["source_conflict"] = True
         if mass["value"] is None and not blocked_mass and facts.get("mass_kg") and not mass_explicit:
             mass = field("mass", "Масса детали", facts["mass_kg"], "кг", src(d["name"], "основная надпись", None, 1, d["id"]), required=True)
         shape = read_field("mass_shape", "Форма готовой детали", local.get("shape"), "", "text")
@@ -718,8 +790,11 @@ class Workspace:
                                 f"Оценка для сплошного цилиндра Ø{d_mm:g} × {length_mm:g} мм при ρ = {rho:g} кг/м³, не масса из КД.",
                                 required=True)
         if mass["value"] is None:
-            mass["reason"] = ("На чертеже найдено несколько разных значений массы. Уточните исполнение."
-                              if blocked_mass else "Введите массу из КД или CAM/CAD. Оценка возможна только для сплошного цилиндра с известной плотностью.")
+            if "mass" in unchecked:
+                mass["reason"] = "На одном из листов подпись массы не удалось сверить. Введите значение по чертежу."
+            else:
+                mass["reason"] = ("На чертеже найдено несколько разных значений массы. Уточните исполнение."
+                                  if blocked_mass else "Введите массу из КД или CAM/CAD. Оценка возможна только для сплошного цилиндра с известной плотностью.")
         out.append(mass)
         if useful:
             out.extend(dims.values())
@@ -738,9 +813,12 @@ class Workspace:
                 f = read_field(fid, label, {**reading, "optical": not reading.get("local")}, "мм", kind, required)
                 f["geometry_note"] = "Размер заготовки указан на чертеже: припуск повторно не прибавляется."
             else:
+                conflicting = fid in conflicts or (fid == "blank_section" and section_conflict)
                 f = field(fid, label, unit="мм", kind=kind, required=required,
-                          reason=("Размеры заготовки противоречат друг другу. Уточните чертёж." if fid in conflicts else
+                          reason=("Размеры или форма заготовки противоречат друг другу. Уточните чертёж." if conflicting else
                                   "Размер заготовки не указан. Введите его вручную или укажите суммарный запас."))
+                if conflicting:
+                    f["source_conflict"] = True
                 dim = d_mm if fid == "blank_d" else length_mm
                 aid = "stock_allowance_" + fid[-1]
                 if useful and kind == "number" and (dim is not None or aid in old):
@@ -764,10 +842,23 @@ class Workspace:
     # Шаг 2 — маршрут
     def _step2(self, pid, part, d, data, facts, ptype, params, st):
         out = []
-        for op in self.operations(pid, part, st):
-            out.append(field(f'{op["id"]}:title', f'{op["number"]}', op["title"], "",
-                             src(d["name"], "по признакам чертежа") if op.get("origin") == "program" else src(None, "добавлено технологом"),
-                             kind="text", op=op["id"], required=True))
+        ops = self.operations(pid, part, st)
+        defaults = {o["id"]: o["title"] for o in self.route(part)["operations"]} if any(
+            op.get("origin") == "program" for op in ops) else {}
+        for op in ops:
+            auto_title = op.get("origin") == "program" and defaults.get(op["id"]) == op["title"]
+            f = field(f'{op["id"]}:title', op["number"], op["title"], "",
+                      src(d["name"], "по признакам чертежа") if auto_title else src(None, "добавлено технологом"),
+                      kind="text", op=op["id"], required=True, editable=False)
+            # The route editor is the sole source of operation titles and numbers.
+            f.update(derived=True, input_sig=[op["number"], op["title"]])
+            out.append(f)
+            kind = operation_kind(op)
+            category = field(f'{op["id"]}:kind', f'{op["number"]} Вид операции', OP_KIND_LABELS.get(kind),
+                             source=src(None, "редактор маршрута"), kind="text", op=op["id"], required=True,
+                             reason=OP_KIND_REQUIRED, editable=False)
+            category.update(derived=True, input_sig=[op["number"], kind])
+            out.append(category)
         if facts.get("threads"):
             out.append(field("threads", "Резьбы на чертеже", ", ".join("M" + t for t in facts["threads"]), "",
                              src(d["name"], "текст чертежа", None, 1, d["id"]), kind="text", editable=False))
@@ -778,29 +869,79 @@ class Workspace:
         rows = self.plant.all("machine")
         return len(rows), sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
 
-    def machine_candidates(self, op_id, ptype, facts, blank_d=None, blank_l=None):
+    @staticmethod
+    def machine_inputs(st, facts):
+        first = st["steps"].get("1", {}).get("fields", {})
+
+        def approved(key):
+            f = first.get(key, {})
+            if (f.get("recheck") or f.get("provisional") or f.get("drawing_ocr", {}).get("basis") == "part_envelope"
+                    or f.get("status") not in ("edited", "confirmed")):
+                return None
+            return num(f.get("value"))
+
+        # Finished part mass is a lower bound, not a verification of blank or fixture mass.
+        entry = first.get("mass")
+        mass = approved("mass")
+        if entry is None:
+            mass = num(facts.get("mass_kg"))
+        elif entry.get("status") == "auto" and not any(entry.get(k) for k in ("geometry_sig", "recheck", "provisional")):
+            mass = num(entry.get("value"))
+        return {"mass_kg": mass}, approved("blank_d"), approved("blank_l")
+
+    @staticmethod
+    def machine_identity(machine):
+        return [machine.get(k) for k in ("key", "model", "name")] if machine else None
+
+    def machine_identity_changed(self, st, field, machine):
+        if not machine:
+            return False
+        previous = field.get("machine_identity")
+        if not previous:
+            # Previously saved projects only recorded the station identity on the route line.
+            line = st["steps"].get("7", {}).get("fields", {}).get(f'{field["op"]}:line', {})
+            previous = self.machine_identity((line.get("parts") or {}).get("machine"))
+        current = self.machine_identity(machine)
+        return bool(previous and previous[0] == current[0] and previous != current)
+
+    @staticmethod
+    def machine_fit(op_id, ptype, facts, machine, blank_d=None, blank_l=None):
+        """Check the selected catalog row itself, without ranking or the display limit."""
+        if machine is None:
+            return "Выбранный станок удалён из справочника.", "unverified"
+        if not machine.get("available") or (num(machine.get("quantity")) or 0) <= 0:
+            return "Выбранный станок выведен из работы или его количество 0.", "unverified"
+        kinds, _ = OP_MACHINES.get((op_id, ptype), ((), ()))
+        if machine.get("kind") not in kinds:
+            return "Тип станка не подходит для выбранной операции.", "unverified"
+        text = f'{machine.get("name", "")} {machine.get("group", "")}'.lower()
+        if op_id == "blank" and ptype == "shaft" and re.search(r"гильотин|плазм|лазер|гидроабразив", text):
+            return "Станок для листа не подходит для отрезки круглого проката.", "unverified"
+        mass, limit = num(facts.get("mass_kg")), num(machine.get("max_mass_kg"))
+        if mass is not None and limit is not None and mass > limit:
+            return f"Масса детали {mass:g} кг превышает предел станка {limit:g} кг.", "unverified"
+        # A table dimension is not a turning envelope. Compare only documented like-for-like limits.
+        need = (("Диаметр", blank_d, "max_diameter_mm"), ("Длина", blank_l, "max_length_mm"))
+        comparable = 0
+        if ptype == "shaft" and machine.get("kind") == "turning":
+            for label, value, key in need:
+                limit = num(machine.get(key))
+                if value is not None and value > 0 and limit is not None and limit > 0:
+                    comparable += 1
+                    if value > limit:
+                        return f"{label} заготовки {value:g} мм превышает предел станка {limit:g} мм.", "unverified"
+        return None, "dimensions_pass" if comparable == len(need) else "unverified"
+
+    def machine_candidates(self, op_id, ptype, facts, blank_d=None, blank_l=None, include_key=None, rows=None):
         kinds, prefer = OP_MACHINES.get((op_id, ptype), ((), ()))
         if not kinds:
             return []
         out = []
-        for m in self.plant.all("machine"):
-            if m.get("kind") not in kinds:
-                continue
-            if not m.get("available") or not m.get("quantity"):
+        for m in (self.plant.all("machine") if rows is None else rows):
+            issue, envelope_check = self.machine_fit(op_id, ptype, facts, m, blank_d, blank_l)
+            if issue:
                 continue
             text = f'{m.get("name", "")} {m.get("group", "")}'.lower()
-            if op_id == "blank" and ptype == "shaft" and re.search(r"гильотин|плазм|лазер|гидроабразив", text):
-                continue  # Листовые способы не являются кандидатами для отрезки круглого проката.
-            if facts.get("mass_kg") and m.get("max_mass_kg") is not None and facts["mass_kg"] > m["max_mass_kg"]:
-                continue
-            # A table dimension is not a turning envelope. Compare only documented like-for-like limits.
-            need = (blank_d, blank_l)
-            limits = (num(m.get("max_diameter_mm")), num(m.get("max_length_mm")))
-            comparable = [(v, lim) for v, lim in zip(need, limits) if v is not None and v > 0
-                          and lim is not None and lim > 0] if ptype == "shaft" and m.get("kind") == "turning" else []
-            if any(v > lim for v, lim in comparable):
-                continue
-            envelope_check = "dimensions_pass" if len(comparable) == len(need) else "unverified"
             score = 0
             for i, kw in enumerate(prefer):
                 if kw in text:
@@ -823,26 +964,30 @@ class Workspace:
                                                            "table_mm", "max_mass_kg", "range")},
                         "source": m.get("source")})
         out.sort(key=lambda x: (x["envelope_check"] != "dimensions_pass", -x["score"], x["model"] or ""))
-        return out[:12]
+        top = out[:12]
+        if include_key and not any(m["key"] == include_key for m in top):
+            selected = next((m for m in out[12:] if m["key"] == include_key), None)
+            if selected:
+                top.append(selected)
+        return top
 
     def _step3(self, pid, part, d, data, facts, ptype, params, st):
         out = []
-        def approved_dimension(key):
-            f = st["steps"].get("1", {}).get("fields", {}).get(key, {})
-            if (f.get("recheck") or f.get("provisional") or f.get("drawing_ocr", {}).get("basis") == "part_envelope"
-                    or f.get("status") not in ("edited", "confirmed")):
-                return None
-            return num(f.get("value"))
+        known, blank_d, blank_l = self.machine_inputs(st, facts)
+        rows = self.plant.all("machine")
+        by_key = {m["key"]: m for m in rows}
         for op in self.operations(pid, part, st):
-            if op["id"] == "control":
+            kind = operation_kind(op)
+            if kind == "control":
                 out.append(field(f'{op["id"]}:choice', f'{op["number"]} {op["title"]}', "Без станка (ОТК, контрольный стол)",
                                  "", None, kind="text", op=op["id"]))
                 continue
-            cands = self.machine_candidates(op["id"], ptype, facts, approved_dimension("blank_d"), approved_dimension("blank_l"))
+            cands = self.machine_candidates(kind, ptype, known, blank_d, blank_l,
+                                            include_key=self.selection(st, 3, op["id"]), rows=rows)
             best = cands[0] if cands else None
             reason = None
             if best:
-                bits = [f'вид обработки «{KIND_LABEL.get(next((m["kind"] for m in self.plant.all("machine") if m["key"] == best["key"]), ""), "")}»',
+                bits = [f'вид обработки «{KIND_LABEL.get(by_key[best["key"]]["kind"], "")}»',
                         f'в справочнике {best["quantity"]} шт.']
                 if params.get("production"):
                     bits.append("универсальный станок для мелкосерийного производства" if not best["cnc"]
@@ -854,7 +999,8 @@ class Workspace:
             f = field(f'{op["id"]}:choice', f'{op["number"]} {op["title"]}', best["key"] if best else None, "",
                       best and best["source"], kind="machine", op=op["id"], required=True,
                       options=cands,
-                      reason="Подходящего станка в справочнике нет: добавьте станок или выберите вручную." if not best else None)
+                      reason=(OP_KIND_REQUIRED if kind is None else
+                              "Подходящего станка в справочнике нет: добавьте подходящий станок.") if not best else None)
             f["proposal"] = {"by": "program", "key": best["key"], "why": reason} if best else None
             out.append(f)
         return out
@@ -863,7 +1009,7 @@ class Workspace:
     def _step4(self, pid, part, d, data, facts, ptype, params, st):
         out = []
         for op in self.operations(pid, part, st):
-            if op["id"] not in CUTTING_OPS:
+            if operation_kind(op) not in CUTTING_OPS:
                 continue
             out.append(field(f'{op["id"]}:surface', f'{op["number"]} Обрабатываемая поверхность', None, "", None,
                              kind="text", op=op["id"],
@@ -879,17 +1025,16 @@ class Workspace:
             prefer = ("калибр-кольцо", "скоба") if ptype == "shaft" else ("калибр-пробка", "пробк")
         if not kinds:
             return []
-        threads = facts.get("threads") or []
+        threads = (facts.get("threads") or []) if op_id == "thread" else []
+        sizes = metric_thread_sizes(_THREAD_ON_STOCK, " ".join("M" + t for t in threads))
         out = []
         for s in (self._kit_plant.all("stock") if stock_rows is None else stock_rows):
             if s.get("kind") not in kinds or not (s.get("quantity") or 0) > 0:
                 continue
             low = s["name"].lower().replace(" ", "")
             score = sum(3 for kw in prefer if kw in low) + (2 if s["kind"] == kinds[0] else 0)
-            if op_id == "thread" and threads:
-                hit = any(re.search(r"[мm]" + re.escape(t.replace(",", "[.,]").replace("х", "[хx]")).replace("\\[", "[").replace("\\]", "]") + r"(?![\d,.хx])", low)
-                          for t in threads)
-                if not hit:
+            if threads:
+                if not (sizes & metric_thread_sizes(_THREAD_ON_STOCK, s["name"])):
                     continue
                 score += 10
             out.append({"key": s["key"], "label": s["name"], "quantity": s["quantity"], "unit": s.get("unit"),
@@ -901,9 +1046,10 @@ class Workspace:
         out = []
         rows = self._kit_plant.all("stock")
         for op in self.operations(pid, part, st):
-            if op["id"] not in OP_TOOLS:
+            kind = operation_kind(op)
+            if kind not in OP_TOOLS:
                 continue
-            cands = self.tool_candidates(op["id"], facts, ptype=ptype, stock_rows=rows)
+            cands = self.tool_candidates(kind, facts, ptype=ptype, stock_rows=rows)
             best = cands[0] if cands else None
             f = field(f'{op["id"]}:choice', f'{op["number"]} {op["title"]}', best["key"] if best else None, "",
                       best and best["source"], kind="tool", op=op["id"], required=True, options=cands,
@@ -913,8 +1059,9 @@ class Workspace:
                 why = f'по данным склада {best["quantity"]} {best.get("unit") or "шт"}'
                 why += f" на {date}" if date else "; дата остатков не установлена"
                 why += "; пригодность для конкретного перехода не подтверждена"
-                if op["id"] == "thread" and facts.get("threads"):
-                    why += "; размер совпадает с резьбой на чертеже"
+                if kind == "thread" and facts.get("threads"):
+                    why += ("; размер совпадает с резьбой на чертеже" if len(facts["threads"]) == 1 else
+                            "; размер совпадает с одной из резьб на чертеже, остальные проверьте отдельно")
                 f["proposal"] = {"by": "program", "key": best["key"], "why": why}
             out.append(f)
         return out
@@ -947,7 +1094,7 @@ class Workspace:
     def _step6(self, pid, part, d, data, facts, ptype, params, st):
         out = []
         for op in self.operations(pid, part, st):
-            if op["id"] not in CUTTING_OPS:
+            if operation_kind(op) not in CUTTING_OPS:
                 continue
             o, nn = op["id"], op["number"]
             dd = num(self.value(st, 6, f"{o}:d"))
@@ -997,9 +1144,10 @@ class Workspace:
     def _step7(self, pid, part, d, data, facts, ptype, params, st):
         out = []
         machines = {m["key"]: m for m in self.plant.all("machine")}
+        known, blank_d, blank_l = self.machine_inputs(st, facts)
         stock = {s["key"]: s for s in self._kit_plant.all("stock")}
         for op in self.operations(pid, part, st):
-            o = op["id"]
+            o, kind = op["id"], operation_kind(op)
             mk, tk = self.selection(st, 3, o), self.selection(st, 5, o)
             m = machines.get(mk)
             t = stock.get(tk)
@@ -1015,8 +1163,8 @@ class Workspace:
                       kind="text", op=o, required=True,
                       reason="Не хватает данных из шагов 3, 5 или 6." if not line else None)
             blockers, targets = [], []
-            checks = [(3, "choice", "станок")] if o != "control" else []
-            if o in CUTTING_OPS:
+            checks = [(3, "choice", "станок")] if kind != "control" else []
+            if kind in CUTTING_OPS:
                 checks.extend([(4, "surface", "поверхность"), (4, "z", "припуск"), (5, "choice", "инструмент")])
                 checks.extend((6, k, label) for k, label in
                               (("d", "диаметр"), ("l", "длина"), ("i", "проходы"), ("t", "глубина"),
@@ -1027,10 +1175,11 @@ class Workspace:
                     blockers.append(label)
                     targets.append({"step": n, "field": f"{o}:{key}",
                                     "text": "Укажите и сверьте фактические обороты" if n == 6 and key == "n" else f"Сверьте: {label}"})
-            if o != "control" and mk and (not m or not m.get("available") or (m.get("quantity") or 0) <= 0):
-                problem = "Станка больше нет в каталоге" if not m else "Станок недоступен или остаток равен нулю"
-                blockers.append(problem)
-                targets.append({"step": 3, "field": f"{o}:choice", "text": problem})
+            if kind != "control" and mk:
+                problem, _ = self.machine_fit(kind, ptype, known, m, blank_d, blank_l)
+                if problem:
+                    blockers.append(problem)
+                    targets.append({"step": 3, "field": f"{o}:choice", "text": problem})
             if tk and (not t or (t.get("quantity") or 0) <= 0):
                 name = (st["steps"].get("5", {}).get("fields", {}).get(f"{o}:choice", {}).get("options") or [])
                 label = next((v.get("label") for v in name if v.get("key") == tk), "Выбранный инструмент")
@@ -1060,14 +1209,22 @@ class Workspace:
     def _step8(self, pid, part, d, data, facts, ptype, params, st):
         out = []
         batch = num(params.get("batch"))
+        norms = st["steps"].get("8", {}).get("fields", {})
+
+        def norm_value(fid):
+            f = norms.get(fid, {})
+            # Older releases could leave a skipped field with a numeric value.
+            return None if f.get("status") == "skipped" else num(f.get("value"))
+
         for op in self.operations(pid, part, st):
             o, nn = op["id"], op["number"]
+            cutting = operation_kind(op) in CUTTING_OPS
             L, i = num(self.value(st, 6, f"{o}:l")), num(self.value(st, 6, f"{o}:i"))
             rpm_field = st["steps"].get("6", {}).get("fields", {}).get(f"{o}:n", {})
             n_, s_ = num(rpm_field.get("value")), num(self.value(st, 6, f"{o}:s"))
-            to = L * i / (n_ * s_) if all(x is not None and math.isfinite(x) and x > 0
-                                         for x in (L, i, n_, s_)) else None
-            previous_to = st["steps"].get("8", {}).get("fields", {}).get(f"{o}:to", {})
+            to = L * i / (n_ * s_) if cutting and all(x is not None and math.isfinite(x) and x > 0
+                                                     for x in (L, i, n_, s_)) else None
+            previous_to = norms.get(f"{o}:to", {})
             manual_to = previous_to.get("derived") is False and previous_to.get("status") in ("edited", "confirmed", "agent")
             to_val = num(previous_to.get("value")) if manual_to else None
             basis = (("actual_rpm" if rpm_field.get("n_used_source") == "actual" else "calculated_rpm")
@@ -1084,14 +1241,14 @@ class Workspace:
             provisional = basis == "calculated_rpm" or (basis == "actual_rpm" and rough_mode)
             out.append(self.norm_source_field(o, nn))
             to_f = field(f"{o}:to", f"{nn} Основное время То", fmt(to, 3), "мин",
-                         src(None, "расчёт по режимам шага 6") if to else None, op=o, required=True, formula="То = L·i / (n·S)" if o in CUTTING_OPS else None,
+                         src(None, "расчёт по режимам шага 6") if to else None, op=o, required=True, formula="То = L·i / (n·S)" if cutting else None,
                          reason="Посчитается из L, i, n, S шага 6, или введите вручную (для нережущих операций — время по карте)."
-                         if o in CUTTING_OPS else "Для этой операции введите время по технологической карте или замеру.")
-            to_f.update(derived=(to is not None or not manual_to), time_basis=basis,
-                        input_sig=time_sig, provisional=provisional)
+                         if cutting else "Для этой операции введите время по технологической карте или замеру.")
+            to_f.update(derived=(to is not None or (not manual_to and previous_to.get("status") != "skipped")),
+                        time_basis=basis, input_sig=time_sig, provisional=provisional)
             out.append(to_f)
-            tv = num(self.value(st, 8, f"{o}:tv"))
-            a = num(self.value(st, 8, f"{o}:a"))
+            tv = norm_value(f"{o}:tv")
+            a = norm_value(f"{o}:a")
             out.append(field(f"{o}:tv", f"{nn} Вспомогательное время Тв", None, "мин", None, op=o, required=True,
                              reason=NO_TABLE))
             out.append(field(f"{o}:a", f"{nn} Обслуживание и отдых", None, "% от операт.", None, op=o, required=True,
@@ -1110,7 +1267,7 @@ class Workspace:
             out.append(f)
             out.append(field(f"{o}:tpz", f"{nn} Подготовительно-заключительное Тпз", None, "мин на партию", None, op=o,
                              required=True, reason=NO_TABLE))
-            tpz = num(self.value(st, 8, f"{o}:tpz"))
+            tpz = norm_value(f"{o}:tpz")
             tk = tsht + tpz / batch if (tsht is not None and tpz is not None and batch) else None
             f = field(f"{o}:tshtk", f"{nn} Штучно-калькуляционное Тшт-к", fmt(tk, 2), "мин", src(None, "расчёт") if tk else None,
                       op=o, formula="Тшт-к = Тшт + Тпз / партия",
@@ -1139,7 +1296,7 @@ class Workspace:
                 raise ValueError("Выдержка из источника должна содержать не более 2000 символов.")
             value = (value or "").strip() or None
             if value != f["value"]:
-                for key in ("to", "tv", "a", "tpz"):
+                for key in NORM_INPUTS:
                     linked = step["fields"].get(fid.rsplit(":", 1)[0] + ":" + key)
                     if linked and linked.get("ai_draft", {}).get("source_kind") == "norm_excerpt":
                         linked.update(value=None, status="empty", source=None, note=None)
@@ -1156,6 +1313,8 @@ class Workspace:
                 raise ValueError("Нужно конечное неотрицательное число.")
             if n == 6 and fid.endswith((":d", ":l", ":i", ":s", ":v", ":n")) and (v <= 0 or (fid.endswith(":i") and not v.is_integer())):
                 raise ValueError("Нужно положительное значение; число проходов должно быть целым.")
+            if n == 1 and fid == "mass" and v <= 0:
+                raise ValueError("Масса детали должна быть больше нуля. Оставьте поле пустым, если масса неизвестна.")
             if n == 1 and fid in ("blank_d", "blank_l", "part_d", "part_l", "mass_density") and v <= 0:
                 raise ValueError("Размер заготовки должен быть больше нуля.")
             value = v
@@ -1179,12 +1338,16 @@ class Workspace:
                 f["provisional"] = False
             if f.get("derived"):
                 f["derived"] = False
+            if n == 3 and f["kind"] == "machine":
+                machine = next((m for m in self.plant.all("machine") if m["key"] == f["value"]), None)
+                f["machine_identity"] = self.machine_identity(machine)
+                f["source"] = machine.get("source") if machine else None
         step["updated_at"] = now()
         step["confirmed_at"] = None
         self.save(pid, part, st)
         if n in (1, 3, 4, 5, 6, 7, 8):
             follow = {3: (7,), 4: (7,), 5: (7,), 6: (6, 7, 8), 7: (7,), 8: (8,),
-                      1: (1, 3, 7) if fid in {"blank_section", "part_d", "part_l", "mass_shape", "mass_density", "mass",
+                      1: (1, 3, 7) if fid in {"blank_type", "blank_section", "part_d", "part_l", "mass_shape", "mass_density", "mass",
                                               "material", "stock_allowance_d", "stock_allowance_l"} or
                                               (fid in {"blank_d", "blank_l"} and value in (None, ""))
                          else (3, 7) if fid in ("blank_d", "blank_l") else ()}[n]
@@ -1195,27 +1358,56 @@ class Workspace:
 
     def skip(self, pid, part, n, fid, reason):
         st = self.state(pid, part)
-        f = st["steps"][str(n)]["fields"][fid]
+        step = st["steps"][str(n)]
+        f = step["fields"][fid]
+        norm_input = n == 8 and fid.rsplit(":", 1)[-1] in NORM_INPUTS
+        if norm_input:
+            if f.get("derived") and f["value"] not in (None, ""):
+                raise ValueError("Это время посчитано из режимов. Очистите исходные данные для отмены расчёта.")
+            if f["value"] is not None and f.get("was") is None:
+                f["was"] = f["value"]
+            f.update(value=None, note=None, source=None)
+            f.pop("ai_draft", None)
+            f.pop("recheck", None)
+            step["confirmed_at"] = None
         f["status"] = "skipped"
-        f["reason"] = reason or "Оставлено пустым технологом: данных нет."
-        st["steps"][str(n)]["updated_at"] = now()
+        if not (f.get("source_conflict") and f.get("reason")):
+            f["reason"] = reason or "Оставлено пустым технологом: данных нет."
+        step["updated_at"] = now()
         self.save(pid, part, st)
-        return st
+        return self.compute(pid, part, n, st) if norm_input else st
 
     def confirm(self, pid, part, n, fids=None):
         st = self.state(pid, part)
         step = st["steps"].get(str(n))
         if not step:
             raise KeyError(n)
-        if n >= 2 and not self.operations(pid, part, st):
+        ops = self.operations(pid, part, st) if n >= 2 else ()
+        if n >= 2 and not ops:
             raise ValueError("Нет операций для сверки. Добавьте операции на этапе 2.")
+        if n == 2:
+            fields = step["fields"]
+            if any((f := fields.get(f'{op["id"]}:title', {})).get("value") != op["title"]
+                   or f.get("label") != op["number"] or f.get("recheck")
+                   or f'{op["id"]}:kind' not in fields for op in ops):
+                # Before this check, older save files could retain a second, now obsolete confirmed title.
+                st = self.refresh_route_steps(pid, part, st)
+                step = st["steps"][str(n)]
         if n in (7, 8):
             st = self.compute(pid, part, n, st)
             step = st["steps"][str(n)]
             if not any(f.get("op") for f in step["fields"].values()):
                 raise ValueError("Нет операций для сверки. Добавьте операции на этапе 2.")
+        invalid = set()
+        if n == 3:
+            _, _, facts, ptype = self.part_info(pid, part)
+            issues = [x for x in self.plant_issues(st, ptype, facts, ops) if x["step"] == n]
+            invalid = {x["field"] for x in issues}
+            if any(x.get("machine_identity_changed") for x in issues):
+                st = self.compute(pid, part, n, st)
+                step = st["steps"][str(n)]
         for fid, f in step["fields"].items():
-            if fids and fid not in fids:
+            if fid in invalid or (fids and fid not in fids):
                 continue
             if f["value"] not in (None, "") and f["status"] in ("auto", "edited", "agent") and not f.get("provisional") and not f.get("context_only"):
                 f["status"] = "confirmed"
@@ -1240,6 +1432,18 @@ class Workspace:
         p = f.get("proposal")
         if not p:
             raise ValueError("Предложения нет.")
+        if f["kind"] == "machine":
+            _, _, facts, ptype = self.part_info(pid, part)
+            known, blank_d, blank_l = self.machine_inputs(st, facts)
+            machine = next((m for m in self.plant.all("machine") if m["key"] == p["key"]), None)
+            kind = next((operation_kind(o) for o in self.operations(pid, part, st) if o["id"] == f["op"]), None)
+            issue, _ = self.machine_fit(kind, ptype, known, machine, blank_d, blank_l)
+            if issue:
+                raise ValueError(issue)
+            if self.machine_identity_changed(st, f, machine):
+                raise ValueError("Модель или название выбранного станка изменились. Пересчитайте этап и сверьте заново.")
+            f["source"] = machine.get("source")
+            f["machine_identity"] = self.machine_identity(machine)
         if f["value"] != p["key"]:
             f["was"] = f["value"]
             f["value"] = p["key"]
@@ -1252,21 +1456,42 @@ class Workspace:
 
     def set_ops(self, pid, part, ops):
         st = self.state(pid, part)
+        original = {o["id"]: operation_kind(o) for o in self.operations(pid, part, st)}
         clean = []
         seen = set()
+        changed = set()
         for i, op in enumerate(ops):
             oid = re.sub(r"[^a-z0-9_]", "", str(op.get("id") or "")) or f"op{i}"
             while oid in seen:
                 oid += "x"
             seen.add(oid)
+            raw_kind = op.get("kind")
+            kind = original.get(oid, operation_kind({"id": oid})) if raw_kind is None else raw_kind
+            if ((kind is None and oid not in original) or (kind is not None and kind not in OP_KIND_LABELS)):
+                raise ValueError(f'«{op.get("title") or "Операция"}»: {OP_KIND_REQUIRED}')
+            if oid in original and original[oid] != kind:
+                changed.add(oid)
             clean.append({"id": oid, "number": str(op.get("number") or f"{(i + 1) * 5:03d}")[:6],
                           "title": str(op.get("title") or "Операция")[:160],
-                          "origin": op.get("origin") or "user"})
+                          "origin": op.get("origin") or "user", "kind": kind})
+        if changed:
+            for n in range(2, 9):
+                affected = st["steps"].get(str(n))
+                if not affected:
+                    continue
+                affected["fields"] = {fid: f for fid, f in affected["fields"].items() if f.get("op") not in changed}
+                if affected.get("remarks"):
+                    affected["remarks"] = [r for r in affected["remarks"]
+                                           if (r.get("field") or "").split(":", 1)[0] not in changed]
+                affected["confirmed_at"] = None
         step = st["steps"].setdefault("2", {"fields": {}})
         step["ops"] = clean
         step["updated_at"] = now()
         step["confirmed_at"] = None
         self.save(pid, part, st)
+        return self.refresh_route_steps(pid, part, st)
+
+    def refresh_route_steps(self, pid, part, st):
         for target in range(2, 9):
             if target == 2 or str(target) in st["steps"]:
                 st = self.compute(pid, part, target, st)
@@ -1296,6 +1521,11 @@ class Workspace:
         return {"applied": applied, "rejected": rejected}
 
     # ---------- обзор ----------
+    @staticmethod
+    def earlier_changed(st, n, confirmed_at):
+        return bool(confirmed_at and any((st["steps"].get(str(k), {}).get("updated_at") or "") > confirmed_at
+                                         for k in range(1, n)))
+
     def step_status(self, st, n, operations):
         s = st["steps"].get(str(n))
         if not s or not s.get("computed_at"):
@@ -1304,17 +1534,21 @@ class Workspace:
         if n >= 2 and (not operations or (n in (7, 8) and not any(f.get("op") for f in fields))):
             return {"state": "questions", "label": "Нет операций для сверки", "questions": 1,
                     "why": "Добавьте операции на этапе 2."}
+        if n == 2:
+            missing = sum(1 for op in operations if operation_kind(op) is None)
+            if missing:
+                return {"state": "questions", "label": "Не указан вид операции", "questions": missing,
+                        "why": OP_KIND_REQUIRED}
         if n == 7:
             issue = next((msg for f in fields if (msg := self.route_instruction_issue(st, f))), None)
             if issue:
                 return {"state": "recheck", "label": "Требует повторной сверки", "questions": 1, "why": issue}
-        empty = [f for f in fields if f.get("required") and f["value"] in (None, "")
-                 and (n in (7, 8) or f["status"] != "skipped")]
+        empty = [f for f in fields if missing_required(f, n)]
         unconf = [f for f in fields if f["value"] not in (None, "") and f["status"] in ("auto", "edited", "agent")
                   and f.get("editable", True) and not f.get("context_only")]
         recheck = [f for f in fields if f.get("recheck")]
-        earlier = [str(k) for k in range(1, n) if st["steps"].get(str(k), {}).get("updated_at", "") > (s.get("confirmed_at") or "9")]
-        if recheck or (s.get("confirmed_at") and earlier):
+        earlier = self.earlier_changed(st, n, s.get("confirmed_at"))
+        if recheck or earlier:
             return {"state": "recheck", "label": "Требует повторной сверки", "questions": len(empty) + len(recheck),
                     "why": "Изменились данные предыдущих шагов." if earlier else recheck[0]["recheck"]}
         if empty:
@@ -1324,26 +1558,40 @@ class Workspace:
                     "unconfirmed": len(unconf)}
         return {"state": "confirmed", "label": "Сверен", "questions": 0}
 
-    def plant_issues(self, st):
-        """Выбранный станок или инструмент пропал из справочника — шаг требует повторной сверки."""
+    def plant_issues(self, st, ptype, facts, operations):
+        """Validate saved choices against the current catalogs and the part inputs."""
         issues = []
         machines = {m["key"]: m for m in self.plant.all("machine")}
+        known, blank_d, blank_l = self.machine_inputs(st, facts)
         stock = {s["key"]: s for s in self._kit_plant.all("stock")}
-        for n, catalog, what in ((3, machines, "станок"), (5, stock, "инструмент")):
+        kinds = {o["id"]: operation_kind(o) for o in operations}
+        for n, catalog in ((3, machines), (5, stock)):
             for fid, f in st["steps"].get(str(n), {}).get("fields", {}).items():
                 if f["kind"] not in ("machine", "tool") or not f["value"]:
                     continue
                 item = catalog.get(f["value"])
                 bad = None
-                if not item:
-                    bad = f"Выбранный {what} удалён из справочника."
-                elif n == 3 and (not item.get("available") or not item.get("quantity")):
-                    bad = "Выбранный станок выведен из работы или его количество 0."
-                elif n == 5 and not (item.get("quantity") or 0) > 0:
+                renamed = False
+                if n == 3:
+                    bad, _ = self.machine_fit(kinds.get(f["op"]), ptype, known, item, blank_d, blank_l)
+                    if not bad and self.machine_identity_changed(st, f, item):
+                        renamed = True
+                        bad = "Модель или название выбранного станка изменились. Пересчитайте этап и сверьте заново."
+                elif not item:
+                    bad = "Выбранный инструмент удалён из справочника."
+                elif not (item.get("quantity") or 0) > 0:
                     bad = "Выбранного инструмента больше нет на складе (остаток 0)."
                 if bad:
-                    issues.append({"step": n, "field": fid, "text": bad})
+                    issues.append({"step": n, "field": fid, "text": bad, "machine_identity_changed": renamed})
         return issues
+
+    @staticmethod
+    def stage_plant_issues(issues, n):
+        if n != 7:
+            return [x for x in issues if x["step"] == n]
+        return [{**x, "step": 7, "field": x["field"].rsplit(":", 1)[0] + ":line",
+                 "target": {"step": x["step"], "field": x["field"], "text": x["text"]}}
+                for x in issues if x["step"] in (3, 5)]
 
     def overview(self, pid):
         p = self.project_row(pid)
@@ -1357,27 +1605,29 @@ class Workspace:
             d = names[part]
             st = self.state(pid, part)
             ops = self.operations(pid, part, st) if st["steps"] else []
-            pi = self.plant_issues(st)
+            facts = drawing_facts(d)
+            ptype = part_type(d, facts)
+            pi = self.plant_issues(st, ptype, facts, ops)
             steps = []
             for n, key, title in STEPS:
                 s = self.step_status(st, n, ops)
-                if n == 2 and s["label"] == "Нет операций для сверки":
+                if n == 2 and s["label"] in ("Нет операций для сверки", "Не указан вид операции"):
                     problems.append({"part": part, "part_title": part_title(d), "step": n, "step_title": title,
                                      "field": None, "label": "Маршрут", "text": s["why"], "kind": "empty"})
-                mine = [x for x in pi if x["step"] == n]
+                mine = self.stage_plant_issues(pi, n)
                 if mine and s["state"] != "new":
                     s = {"state": "recheck", "label": "Требует повторной сверки", "questions": len(mine), "why": mine[0]["text"]}
                 steps.append({"n": n, "key": key, "title": title, **s})
                 fields = st["steps"].get(str(n), {}).get("fields", {})
                 for fid, f in fields.items():
-                    if f.get("required") and f["value"] in (None, "") and f["status"] != "skipped":
+                    if missing_required(f, n):
                         problems.append({"part": part, "part_title": part_title(d), "step": n, "step_title": title,
                                          "field": fid, "label": f["label"], "text": f.get("reason") or "Нет значения",
                                          "kind": "empty"})
                     if f.get("recheck"):
                         problems.append({"part": part, "part_title": part_title(d), "step": n, "step_title": title,
                                          "field": fid, "label": f["label"], "text": f["recheck"], "kind": "recheck"})
-                for x in mine:
+                for x in (mine if n != 7 else ()):
                     problems.append({"part": part, "part_title": part_title(d), "step": n, "step_title": title,
                                      "field": x["field"], "label": fields.get(x["field"], {}).get("label", ""),
                                      "text": x["text"], "kind": "recheck"})
@@ -1387,12 +1637,12 @@ class Workspace:
                 total_ops += 1
                 f = norm_fields.get(f'{op["id"]}:tsht')
                 tp = norm_fields.get(f'{op["id"]}:tpz')
-                if (f and f["value"] is not None and f["status"] == "confirmed" and not f.get("provisional")
+                skipped = any(norm_fields.get(f'{op["id"]}:{k}', {}).get("status") == "skipped" for k in NORM_INPUTS)
+                if (not skipped and f and f["value"] is not None and f["status"] == "confirmed" and not f.get("provisional")
                         and (not f.get("derived") or f.get("input_sig") is not None)
                         and tp and tp["value"] is not None and tp["status"] == "confirmed"):
                     confirmed_ops += 1
                     part_confirmed_ops += 1
-            ptype = part_type(d, drawing_facts(d))
             parts.append({"id": part, "title": part_title(d), "file": d["name"], "type": ptype,
                           "type_label": "Вал" if ptype == "shaft" else "Корпус", "steps": steps,
                           "ops": len(ops), "confirmed_ops": part_confirmed_ops,
@@ -1414,7 +1664,7 @@ class Workspace:
         release_draft = (bool(problems) or total_ops != confirmed_ops or steps_confirmed != steps_total
                          or not parts or any(not x["ops"] for x in parts))
         return {"project": {k: p[k] for k in ("id", "name", "created", "updated")}, "params": p["params"],
-                "parts": parts, "problems": problems, "files": files,
+                "parts": parts, "problems": problems, "files": files, "warnings": data.get("warnings", []),
                 "stats": {"ops": total_ops, "confirmed_ops": confirmed_ops,
                           "steps_total": steps_total, "steps_confirmed": steps_confirmed,
                           "release_draft": release_draft},
@@ -1428,30 +1678,40 @@ class Workspace:
         s = st["steps"].get(str(n))
         operations = self.operations(pid, part, st)
         status = self.step_status(st, n, operations)
-        all_pi = self.plant_issues(st)
-        pi = [x for x in all_pi if x["step"] == n]
+        all_pi = self.plant_issues(st, ptype, facts, operations)
+        pi = self.stage_plant_issues(all_pi, n)
         if pi and status["state"] != "new":
             status = {"state": "recheck", "label": "Требует повторной сверки", "questions": len(pi), "why": pi[0]["text"]}
         fields = []
         if s:
             fields = [s["fields"][fid] for fid in s.get("order", s["fields"].keys()) if fid in s["fields"]]
+            machines = {m["key"]: m for m in self.plant.all("machine")} if n == 3 else {}
             for f in fields:
                 f["plant_issue"] = next((x["text"] for x in pi if x["field"] == f["id"]), None)
+                if f["kind"] == "machine" and (m := machines.get(f["value"])):
+                    f["source"] = m.get("source")
+                    f["machine_label"] = f'{m.get("model")} — {m.get("name")}'
             if n == 7:
                 fresh = self._step7(pid, part, d, data, facts, ptype, {}, st)
-                targets = {f["id"]: f["blocker_targets"] for f in fresh if "blocker_targets" in f}
+                lines = {f["id"]: f for f in fresh if "blocker_targets" in f}
                 for f in fields:
-                    if f["id"] in targets:
-                        f["blocker_targets"] = targets[f["id"]]
+                    if (line := lines.get(f["id"])):
+                        f["blocker_targets"] = line["blocker_targets"]
+                        if f["plant_issue"]:
+                            # Name and model shown in the draft must agree with the catalog and exports.
+                            f.update(value=line["value"], parts=line["parts"], provisional=True)
+                            f["blocker_targets"] += [x["target"] for x in pi if x["field"] == f["id"]
+                                                     and x["target"] not in f["blocker_targets"]]
                     issue = self.route_instruction_issue(st, f)
                     if issue:
                         f.update(status="edited", provisional=True, recheck=issue,
                                  blocker_targets=[{"step": 7, "field": f["id"], "text": issue}])
             if n == 8:
                 existing = {f["id"] for f in fields}
+                kinds = {o["id"]: operation_kind(o) for o in operations}
                 for f in fields:
                     if f["id"].endswith(":to"):
-                        if f["op"] not in CUTTING_OPS:
+                        if kinds.get(f["op"]) not in CUTTING_OPS:
                             f["formula"] = None
                         if f.get("time_basis") == "manual_time":
                             f["provisional"] = False
@@ -1464,7 +1724,7 @@ class Workspace:
         part_steps = []
         for k, key, title in STEPS:
             ks = self.step_status(st, k, operations)
-            mine = [x for x in all_pi if x["step"] == k]
+            mine = self.stage_plant_issues(all_pi, k)
             if mine and ks["state"] != "new":
                 ks = {"state": "recheck", "label": "Требует повторной сверки", "questions": len(mine), "why": mine[0]["text"]}
             part_steps.append({"n": k, "key": key, "title": title, **ks})
@@ -1483,6 +1743,7 @@ class Workspace:
                 "step": {"n": n, "title": STEP_TITLE[n], **status,
                          "computed_at": s and s.get("computed_at"), "confirmed_at": s and s.get("confirmed_at")},
                 "fields": fields, "operations": operations,
+                "operation_kinds": [{"key": k, "label": label} for k, label in OP_KIND_LABELS.items()] if n == 2 else [],
                 "remarks": (s or {}).get("remarks") or [],
                 "drawing_vision": st.get("drawing_vision") if n in (1, 2) else None}
 

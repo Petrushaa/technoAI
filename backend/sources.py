@@ -7,6 +7,8 @@ from zipfile import ZipFile
 from xml.etree import ElementTree as ET
 from pypdf import PdfReader
 
+from .vector_pdf import geometry_pages
+
 ROOT=Path(__file__).resolve().parents[1]
 FOLDER=Path(os.environ.get("TECHNOAI_INPUT_DIR",str(ROOT/"Приложение к заданию")))
 OFFICE="{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
@@ -178,7 +180,10 @@ def load_snapshot(records):
                                 equipment.append({"file":p.name,"id":info["id"],"page":i,"line":ln})
                 else:
                     info["role"]="Чертёж"
-                    drawings.append({"id":info["id"],"name":p.name,"pages":head,"fragments":fragments,"sha256":digest})
+                    blocked = set()
+                    checked = geometry_pages(p, head, normalize, warnings=warnings, blocked=blocked)
+                    drawings.append({"id":info["id"],"name":p.name,"pages":head,"fragments":fragments,
+                                     "geometry_pages":checked,"geometry_hold":sorted(blocked),"sha256":digest})
             elif ext==".xlsx":
                 date, rows=xlsx_stock(p)
                 stock={"file":p.name,"date":date,"rows":rows}

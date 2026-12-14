@@ -83,6 +83,7 @@ class Op(BaseModel):
     number: str | None = Field(default=None, max_length=6)
     title: str = Field(max_length=160)
     origin: str | None = Field(default=None, max_length=10)
+    kind: str | None = Field(default=None, max_length=24)
 
 
 class Ops(BaseModel):
@@ -235,7 +236,7 @@ def run_part(pid: str, part: str):
     def go():
         st = ws().state(pid, part)
         for n, _, _ in STEPS:
-            st = ws().compute(pid, part, n, st)
+            st = ws().compute(pid, part, n, st, reopen_review=True)
         return ws().step_view(pid, part, 1)
     return guard(go)
 
@@ -251,7 +252,7 @@ def compute(pid: str, part: str, n: int):
         st = ws().state(pid, part)
         for k in range(1, step_no(n) + 1):
             if k == n or not st["steps"].get(str(k), {}).get("computed_at"):
-                st = ws().compute(pid, part, k, st)
+                st = ws().compute(pid, part, k, st, reopen_review=(k == n))
         return ws().step_view(pid, part, n)
     return guard(go)
 

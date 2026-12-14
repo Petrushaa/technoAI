@@ -30,7 +30,7 @@ export default function StepQuestion({base, n, disabled}) {
   };
 
   return <section className="card ai-card stage-question" aria-labelledby={titleId}>
-    <div className="todo-h"><Icon name="agent"/><h3 id={titleId}>Вопрос ChatGPT</h3></div>
+    <div className="todo-h"><Icon name="agent"/><h3 id={titleId}>Вопрос ИИ-помощнику</h3></div>
     {!open ? <button className="btn wide" type="button" onClick={() => setOpen(true)}>
       Задать свой вопрос</button>
     : <form onSubmit={send} className="stage-question-form">
@@ -46,12 +46,12 @@ export default function StepQuestion({base, n, disabled}) {
       <label className="question-check">
         <input type="checkbox" checked={consent} disabled={pending}
           onChange={e => setConsent(e.target.checked)}/>
-        {includeFields ? "Разрешаю отправить вопрос и значения полей в ИИ-сервис."
-          : "Разрешаю отправить вопрос и название этапа в ИИ-сервис."}
+        {includeFields ? "Разрешаю отправить вопрос и значения полей во внешний ИИ-сервис."
+          : "Разрешаю отправить вопрос и название этапа во внешний ИИ-сервис."}
       </label>
       <p className="reason">Чертёж и файлы не отправляются. Ответ не меняет проект.</p>
       <button className="btn wide" type="submit" disabled={!consent || !question.trim() || pending || disabled}>
-        {pending ? "ChatGPT отвечает…" : "Отправить вопрос"}</button>
+        {pending ? "ИИ отвечает…" : "Отправить вопрос"}</button>
     </form>}
     {result && <div className="stage-question-result" aria-live="polite">
       {result.error ? <p className="err">{result.error}</p> : <>

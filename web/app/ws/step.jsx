@@ -113,7 +113,7 @@ function Choice({f, onSave, onAccept, onOpen}) {
   const cur = opts.find(o => o.key === f.value);
   const p = f.proposal;
   const pOpt = p && opts.find(o => o.key === p.key);
-  const who = p?.by === "agent" ? "ChatGPT" : "программа";
+  const who = p?.by === "agent" ? "ИИ" : "программа";
   const same = p && p.key === f.value;
   const other = p && pOpt && !same && f.status !== "confirmed";
   return <div className="choice">
@@ -122,9 +122,9 @@ function Choice({f, onSave, onAccept, onOpen}) {
         ? [cur.section, cur.cnc ? "ЧПУ " + cur.cnc : "универсальный", "в наличии " + cur.quantity + " шт."].filter(Boolean).join(" · ")
         : "на складе " + fmt(cur.quantity) + " " + (cur.unit || "шт")}</small></div>
       : f.value ? <div className="cur">{f.value}</div> : <div className="reason">Не выбрано</div>}
-    {same && p.why && !/^на складе\s[\d.,\s]+\S*$/i.test(p.why.trim()) && <p className="why-note"><b>{p.by === "agent" ? "Почему выбрал ChatGPT" : "Почему выбрала программа"}:</b> {p.why}</p>}
+    {same && p.why && !/^на складе\s[\d.,\s]+\S*$/i.test(p.why.trim()) && <p className="why-note"><b>{p.by === "agent" ? "Почему ИИ предложил этот вариант" : "Почему выбрала программа"}:</b> {p.why}</p>}
     {other && <div className={"prop" + (p.by === "agent" ? " agent" : "")}>
-      <div className="who">{p.by === "agent" ? "ChatGPT предлагает другой вариант" : "Программа предлагает другой вариант"}</div>
+      <div className="who">{p.by === "agent" ? "ИИ предлагает другой вариант" : "Программа предлагает другой вариант"}</div>
       <div className="pick">{pOpt.label}</div>
       {p.why && <div className="why">{p.why}</div>}
       <button className="btn small" type="button" data-review-control onClick={() => onAccept(f.id)}>Взять этот вариант</button>
@@ -303,8 +303,8 @@ function OpsEditor({ops, kinds = [], onSave, setDirty}) {
 function AgentResult({res, fields, onClose, onField, stage}) {
   const differ = fields.filter(f => f.proposal?.by === "agent" && f.proposal.key && f.proposal.key !== f.value
     && f.status !== "confirmed").length;
-  return <section className="agent" aria-live="polite" aria-label={res.from_sources ? "Результат по источникам" : "Ответ ChatGPT"}>
-    <h3><Icon name="agent"/>{res.from_sources ? "Результат по источникам" : "ChatGPT"}{res.model && <span className="was">{res.model}</span>}
+  return <section className="agent" aria-live="polite" aria-label={res.from_sources ? "Результат по источникам" : "Ответ ИИ"}>
+    <h3><Icon name="agent"/>{res.from_sources ? "Результат по источникам" : "ИИ-помощник"}
       <button className="btn small ghost" style={{marginLeft: "auto"}} type="button" onClick={onClose}>Закрыть</button></h3>
     {res.error ? <p className="err">{res.error}</p> : <>
       <p>{res.draft
@@ -316,8 +316,8 @@ function AgentResult({res, fields, onClose, onField, stage}) {
         : res.applied.length
         ? differ
           ? `Предложений: ${res.applied.length}, из них с выбором программы расходятся ${differ}. Они отмечены у операций ниже: нажмите «Взять этот вариант» или оставьте свой.`
-          : `Предложений: ${res.applied.length}. ChatGPT согласен с выбором программы, его доводы показаны у операций ниже.`
-        : "ChatGPT не предложил изменений."}</p>
+          : `Предложений: ${res.applied.length}. ИИ согласен с выбором программы, его доводы показаны у операций ниже.`
+        : "ИИ не предложил изменений."}</p>
       {!res.review && res.applied.length > 0 && <ul className="remarks result-targets">{[...new Set(res.applied)].map(id => {
         const f = reviewTarget(id, fields, stage);
         return f && <li key={id}><button type="button" className="remark-link" onClick={() => onField(f.id)}>
@@ -341,7 +341,7 @@ function AgentResult({res, fields, onClose, onField, stage}) {
 function Remarks({list, fields, stage, onField}) {
   if (!list?.length) return null;
   return <section className="group">
-    <header><h3>Замечания ChatGPT</h3><span className="count">{list.length}</span></header>
+    <header><h3>Замечания ИИ</h3><span className="count">{list.length}</span></header>
     <ul className="remarks">{list.map((r, i) => {
       const field = reviewTarget(r.field, fields, stage);
       return <li key={i}>{field
@@ -577,7 +577,7 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, capt
             <Icon name="agent"/>{busy === "vision" ? "Читаю чертёж…" : "Распознать чертёж ИИ"}
           </button>}
           {visionConsent && <div role="group" aria-label="Передача чертежа в ИИ">
-            <p className="reason">Страницы и текст PDF будут переданы в настроенный ИИ-сервис. Продолжайте только если передача этого чертежа разрешена.</p>
+            <p className="reason">Страницы и текст PDF будут переданы во внешний ИИ-сервис. Продолжайте только если передача этого чертежа разрешена.</p>
             <button type="button" className="btn wide" onClick={readDrawing}>Передать PDF и распознать</button>
             <button type="button" className="btn wide" onClick={() => setVisionConsent(false)}>Отмена</button>
           </div>}
@@ -663,13 +663,13 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, capt
           {s.state !== "new" && primary?.do !== compute && <button className="btn wide" type="button" disabled={!!busy} onClick={compute}><Icon name="refresh"/>Пересчитать этап</button>}
         </section>
         {s.state !== "new" && <section className="card ai-card">
-          <div className="todo-h"><Icon name="agent"/><h3>{n === 8 ? "Нормы из источника" : "ChatGPT"}</h3></div>
+          <div className="todo-h"><Icon name="agent"/><h3>{n === 8 ? "Нормы из источника" : "ИИ-помощник"}</h3></div>
           <p>{n === 3 || n === 5 ? "Предложит станок или инструмент из кандидатов программы и объяснит выбор." : draftStage ? (n === 7 ? "Предложит содержание переходов и отметит, что нужно сверить. Список операций не меняется."
             : n === 8 ? "Перенесёт явно подписанные значения из выдержек без отправки в ИИ. Программа считает итоги. Уже заполненные поля не изменятся."
             : "Предложит значения с пояснениями. Уже заполненные поля не изменятся.")
             : "Проверит поля этапа и напишет замечания."} Решение остаётся за вами.</p>
           <button className="btn wide" type="button" disabled={!!busy || stale} onClick={requestStageAi}>
-            {busy === "agent" ? <span className="spin" aria-hidden="true"/> : <Icon name="agent"/>}{busy === "agent" ? n === 8 ? "Разбираю выдержки…" : "ChatGPT думает…" : stageAction.label}</button>
+            {busy === "agent" ? <span className="spin" aria-hidden="true"/> : <Icon name="agent"/>}{busy === "agent" ? n === 8 ? "Разбираю выдержки…" : "ИИ проверяет…" : stageAction.label}</button>
         </section>}
         {!stale && <StepQuestion key={base + ":" + n} base={base} n={n} disabled={!!busy}/>}
         {agent && <AgentResult res={agent} fields={view.fields} stage={n} onField={goToField} onClose={() => setAgent(null)}/>}

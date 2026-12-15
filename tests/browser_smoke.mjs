@@ -390,6 +390,35 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
   if(!(await visible("Подтвердить этап"))&&!(await visible("Сверить готовые поля")))throw new Error("Primary step button not shown");
   if(!(await currentStage(3)))throw new Error("Current stage not marked");
   await checkLayout(1440,900,"step");
+  // Long supplier IDs and imported titles must fit the actual stage UI, not widen its scroll area.
+  for(const width of [1440, 1150, 820, 320]){
+    await viewport(width,900);
+    await eventually(()=>runJS("window.innerWidth==="+width));
+    const overflow=await runJS(`(()=> {
+      const pairs=[['.wiz-main .group header h3','.group header'],
+        ['.wiz-main .choice .cur, .wiz-main .choice .reason','.fval'],
+        ['.wiz-main .fmeta .src span','.fmeta']];
+      const entries=pairs.map(([selector, parent])=>{
+        const el=document.querySelector(selector);
+        return el && {el, box:el.closest(parent), saved:[...el.childNodes]};
+      }).filter(Boolean);
+      const failures=[];
+      for(const {el} of entries)el.textContent='ДлинныйАртикулПоставщика0123456789'.repeat(7);
+      for(const {el,box} of entries){
+        const bounds=box.getBoundingClientRect();
+        const range=document.createRange(); range.selectNodeContents(el);
+        if([...range.getClientRects()].some(r=>r.right>bounds.right+1 || r.left<bounds.left-1))
+          failures.push(el.className || el.tagName);
+      }
+      for(const {el,saved} of entries)el.replaceChildren(...saved);
+      return {count:entries.length, failures};
+    })()`);
+    assert.ok(overflow.count>=2,"Stage fixture must have both an operation title and equipment content");
+    assert.deepEqual(overflow.failures,[],"Text overflows its stage field at "+width+"px");
+    assert.equal(await runJS("document.querySelector('.view').scrollWidth<=document.querySelector('.view').clientWidth+1"),true,
+      "Stage workspace overflows horizontally at "+width+"px");
+  }
+  await viewport(1440,900);
   assert.ok(await openStage(2));
   await eventually(()=>runJS("document.querySelectorAll('.ops-edit .grip').length>2"));
   if(await runJS("!!document.querySelector('.strip')"))throw new Error("Duplicate step strip is back");

@@ -47,7 +47,7 @@ try{
   const targets=await eventually(async()=>{const r=await fetch(host+"/json/list",{signal:AbortSignal.timeout(2000)}); if(!r.ok)return null;const t=await r.json();return t.some(x=>x.type==="page"&&x.url.startsWith("about:blank"))?t:null;},14000);
   const url=targets.find(t=>t.type==="page"&&t.url.startsWith("about:blank")).webSocketDebuggerUrl;
   ws=new WebSocket(url); const slots=new Map(), browserExceptions=[];let seq=0, confirmLeave=false, dialogs=0;
-  let holdProjectList=mode==="demo", heldProjectList=null, rejectUpload=false, uploadRequests=0;
+  let holdProjectList=mode==="demo", heldProjectList=null, rejectUpload=false, uploadRequests=0, runRequests=0;
   const testFailure=(requestId,detail)=>call("Fetch.fulfillRequest",{requestId,responseCode:503,
     responseHeaders:[{name:"Content-Type",value:"application/json"}],body:Buffer.from(JSON.stringify({detail})).toString("base64")});
   ws.onmessage=e=>{const m=JSON.parse(e.data);
@@ -58,6 +58,7 @@ try{
       if(allowed && url.pathname==="/backend/ws/projects" && request.method==="GET" && holdProjectList){
         holdProjectList=false;heldProjectList=requestId;return;
       }
+      if(allowed && url.pathname.endsWith("/run") && request.method==="POST")runRequests++;
       if(allowed && url.pathname==="/backend/ws/projects/upload" && request.method==="POST"){
         uploadRequests++;
         if(rejectUpload){rejectUpload=false;void testFailure(requestId,"Проверка: сервер временно недоступен.").catch(()=>{});return;}
@@ -87,6 +88,25 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
       const capture=await call("Page.captureScreenshot",{format:"png",fromSurface:true});
       await writeFile("runtime/workbench-"+tag+".png",Buffer.from(capture.data,"base64"));
     }
+  }
+  const intakeCounts=()=>runJS("Array.from(document.querySelectorAll('.intake-counts dd'),d=>Number(d.textContent))");
+  const inFiles=()=>runJS("document.querySelector('.view h1')?.textContent==='Файлы проекта'");
+  async function checkIntake(width,height,theme){
+    await checkLayout(width,height,"intake-"+theme+"-"+width);
+    assert.equal(await runJS("document.documentElement.dataset.theme"),theme);
+    const order=await runJS(`(()=>{
+      const box=q=>document.querySelector(q).getBoundingClientRect();
+      const sheet=box(".intake"),route=box(".intake-route"),stage=box(".stages");
+      const warnings=[...document.querySelectorAll(".dash>.pq,.dash>.notes")];
+      const checked=".dash-top,.dash-top button,.intake-sheet,.intake-counts,.intake-params,.dash>.pq,.dash>.notes,.view";
+      return {
+        aligned:innerWidth<=480?sheet.bottom<=route.top:sheet.right<=route.left||sheet.bottom<=route.top,
+        stagesBelow:route.bottom<=stage.top,
+        warningsBetween:warnings.every(n=>n.getBoundingClientRect().top>=route.bottom&&n.getBoundingClientRect().bottom<=stage.top),
+        overflow:[...document.querySelectorAll(checked)].filter(n=>n.scrollWidth>n.clientWidth+1).map(n=>n.className)
+      };
+    })()`);
+    assert.deepEqual(order,{aligned:true,stagesBelow:true,warningsBetween:true,overflow:[]},"Intake order and horizontal fit at "+width);
   }
   const clickRole=(phrase)=>runJS("(t=>{const e=[...document.querySelectorAll('button,a,[role=button]')].find(b=>b.textContent.trim().includes(t)&&!b.disabled);if(!e)return false;e.click();return true;})("+JSON.stringify(phrase)+")");
   const typeInto=(selector,value)=>runJS("((s,v)=>{const el=document.querySelector(s);if(!el)return false;el.focus();Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,v);el.dispatchEvent(new Event('input',{bubbles:true}));return true;})("+JSON.stringify(selector)+","+JSON.stringify(value)+")");
@@ -147,7 +167,7 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
     assert.ok(await runJS("(name=>{const b=[...document.querySelectorAll('button')].find(b=>b.getAttribute('aria-label')==='Убрать '+name);if(!b)return false;b.click();return true})("+JSON.stringify(DEMO_PDF)+")"));
     await eventually(async()=>await createDisabled()===true);
     assert.equal(await visible(DEMO_PDF),false);
-    assert.ok(await runJS("(()=>{const zone=document.querySelector('input[type=file]').closest('.drop');if(!zone||!window.qaPickedFile)return false;const dataTransfer=new DataTransfer();dataTransfer.items.add(window.qaPickedFile);delete window.qaPickedFile;zone.dispatchEvent(new DragEvent('dragover',{dataTransfer,bubbles:true,cancelable:true}));zone.dispatchEvent(new DragEvent('drop',{dataTransfer,bubbles:true,cancelable:true}));return true})()"));
+    assert.ok(await runJS("(()=>{const zone=document.querySelector('input[type=file]').closest('.drop');if(!zone||!window.qaPickedFile)return false;const dataTransfer=new DataTransfer();dataTransfer.items.add(window.qaPickedFile);dataTransfer.items.add(new File(['not pdf'],'broken.pdf',{type:'application/pdf'}));delete window.qaPickedFile;zone.dispatchEvent(new DragEvent('dragover',{dataTransfer,bubbles:true,cancelable:true}));zone.dispatchEvent(new DragEvent('drop',{dataTransfer,bubbles:true,cancelable:true}));return true})()"));
     await eventually(()=>visible(DEMO_PDF));
     assert.equal(await createDisabled(),false);
     assert.deepEqual(await get("ws/projects"),[],"Selecting a file must not create a project");
@@ -159,6 +179,30 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
     assert.equal(await runJS("document.querySelector("+JSON.stringify(nameSelector)+").value"),name);
     assert.equal(await clickRole("Создать проект"),true);
     await eventually(()=>visible("Рассчитать черновики по всем деталям"));
+    await eventually(()=>visible("Черновики ещё не рассчитаны"));
+    await eventually(()=>visible("broken.pdf: Это не PDF."));
+    assert.deepEqual(await intakeCounts(),[1,1],"Do not count the rejected file");
+    await checkIntake(390,800,"light");
+    await viewport(1440,900);
+    assert.equal(runRequests,0,"Upload does not run calculations");
+    assert.ok(await clickText(".intake header button","Файлы проекта"));
+    await eventually(inFiles);
+    assert.ok(await clickText(".side-nav .nav .lbl","Обзор проекта"));
+    await eventually(()=>visible("Черновики ещё не рассчитаны"));
+    // The upload toast must clear and leave the actual batch button clickable on phones.
+    await eventually(()=>runJS("!document.querySelector('.toast')"),9000);
+    await checkIntake(320,640,"light");
+    const point=await runJS(`(()=>{
+      const button=[...document.querySelectorAll(".pq button")].find(b=>b.textContent==="Открыть ТЗ");
+      const rect=button.getBoundingClientRect(),x=rect.left+rect.width/2,y=rect.top+rect.height/2;
+      return document.elementFromPoint(x,y)===button?{x,y}:null;
+    })()`);
+    assert.ok(point,"The warning action must be reachable after the toast");
+    for(const type of ["mousePressed","mouseReleased"])await call("Input.dispatchMouseEvent",{type,...point,button:"left",clickCount:1});
+    await eventually(()=>runJS("document.querySelector('.view h1')?.textContent==='Техническое задание'"));
+    assert.ok(await clickText(".side-nav .nav .lbl","Обзор проекта"));
+    await eventually(()=>visible("Черновики ещё не рассчитаны"));
+    await viewport(1440,900);
     const created=await get("ws/projects");
     assert.equal(created.length,1);
     assert.equal(created[0].name,name);
@@ -167,6 +211,9 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
     assert.equal(await clickRole(name),true);
     await eventually(()=>runJS("!!document.querySelector('button[aria-label=\"Все проекты\"]')"));
     await eventually(()=>visible("Рассчитать черновики по всем деталям"));
+    assert.deepEqual(await intakeCounts(),[1,1]);
+    await checkIntake(820,800,"light");
+    await checkIntake(1440,900,"light");
     console.log("START_UPLOAD_OK: disabled, picker, remove, drag/drop, explicit create, name and project list");
 
     // Desktop rail and theme are independent preferences; the mobile menu stays expanded.
@@ -177,6 +224,9 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
     assert.equal(await markBeforeTheme(),true);
     assert.ok(await tap(".side-head .theme button:nth-child(2)"));
     await eventually(()=>runJS("document.documentElement.dataset.theme==='dark'"));
+    await checkIntake(320,640,"dark");
+    await checkIntake(390,800,"dark");
+    await checkIntake(1440,900,"dark");
     const toggleSpot=()=>runJS("(()=>{const b=document.querySelector('.side-toggle').getBoundingClientRect();return [Math.round(b.left+b.width/2),Math.round(b.top+b.height/2)]})()");
     const expandedToggle=await toggleSpot();
     const sidebarEdges=()=>runJS("(()=>{const s=document.querySelector('.side').getBoundingClientRect();return [Math.round(s.left),Math.round(s.right)]})()");
@@ -253,12 +303,17 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
     assert.ok(await tap(".side-toggle"));
     await eventually(async()=>await railWidth()===264);
     console.log("SIDEBAR_OK: 264/66 px, opening a part from the rail, persisted theme and width, mobile menu and Escape focus");
-    assert.equal(await clickRole("Рассчитать черновики по всем деталям"),true);
+    await viewport(390,800);
+    assert.equal(await runJS("(()=>{const b=document.querySelector('.intake-route button');if(!b||b.disabled)return false;b.click();b.click();return true})()"),true);
     await eventually(()=>visible("Пересчитать черновики"),60000);
 
+    await checkIntake(390,800,"light");
+    await viewport(1440,900);
     const projects=await get("ws/projects");
     assert.equal(projects.length,1,"Expected one project in a fresh test database");
     const overview=await get("ws/projects/"+encodeURIComponent(projects[0].id));
+    assert.equal(runRequests,1,"Only one run request on double activation");
+    assert.equal(await runJS("document.querySelector('.intake-route p').textContent"),"Сверено "+overview.stats.steps_confirmed+" из "+overview.stats.steps_total+" этапов");
     assert.equal(overview.parts.length,1);
     assert.equal(overview.parts[0].steps.length,8);
     assert.ok(overview.files.some(file=>file.name===DEMO_PDF && file.role==="Чертёж"));
@@ -303,16 +358,17 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
     await eventually(()=>visible("Корзина пуста."));
     const restored=await get("ws/projects");
     assert.equal(restored[0].id,created[0].id);
-    const longFileName="Д".repeat(155)+".djvu";
+    const longFileName="Д".repeat(115)+".djvu";
     assert.ok(await runJS("(name=>{const zone=document.querySelector('input[type=file]').closest('.drop');const dataTransfer=new DataTransfer();dataTransfer.items.add(new File(['Synthetic attachment'],name,{type:'image/vnd.djvu'}));zone.dispatchEvent(new DragEvent('drop',{dataTransfer,bubbles:true,cancelable:true}));return true})("+JSON.stringify(longFileName)+")"));
     await eventually(()=>visible("Среди файлов нет PDF"));
     await checkStart(320,600,"start-long-name");
     assert.ok(await runJS("(name=>{const f=document.querySelector('.start-file-name'),b=f?.parentElement.querySelector('button');return f?.textContent===name&&f.scrollWidth<=f.clientWidth+1&&f.getBoundingClientRect().right<=b.getBoundingClientRect().left&&getComputedStyle(f).whiteSpace==='normal'})("+JSON.stringify(longFileName)+")"),"At 320 px a long name wraps without covering Remove");
     assert.equal(await typeInto(nameSelector,"Проект без PDF"),true);
     assert.equal(await clickRole("Создать проект"),true);
-    await eventually(()=>visible("Файлы проекта"));
+    await eventually(inFiles);
     const noPdf=(await get("ws/projects")).find(p=>p.name==="Проект без PDF");
     assert.ok(noPdf);
+    assert.equal((await get("ws/projects/"+encodeURIComponent(noPdf.id))).files[0].name,longFileName);
     assert.deepEqual((await get("ws/projects/"+encodeURIComponent(noPdf.id))).parts,[]);
     console.log("START_STATES_OK: pending/error/empty list, upload failure/retry, archive/restore, non-PDF, long file names, both themes, responsive 1440/1024/820/390/320");
     assert.deepEqual(browserExceptions,[]);
@@ -322,6 +378,7 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
   await eventually(()=>visible("Открыть комплект задания"));
   await clickRole("Открыть комплект задания");
   await eventually(()=>visible("Рассчитать черновики по всем деталям"));
+  assert.deepEqual(await intakeCounts(),[9,4]);
   for(const part of ["Вал 1","Вал 2","Корпус 1","Корпус 2"]) if(!(await visible(part)))throw new Error("Part missing: "+part);
   await clickRole("Рассчитать черновики по всем деталям");
   await eventually(()=>visible("Пересчитать черновики"),60000);

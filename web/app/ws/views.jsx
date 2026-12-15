@@ -288,33 +288,42 @@ export function Overview({ov, onOpenPart, onOpenStep, onRunAll, running, onProbl
   const qs = ov.problems.filter(x => x.step === sel);
   const projQ = ov.problems.filter(x => !x.part);
   return <div className="dash">
-    <FileWarnings warnings={ov.warnings} onMore={() => onGo("files")}/>
     <div className="dash-top">
-      <section className="card proj">
-        <span className="tile big"><Icon name="box"/></span>
-        <div>
-          <h2>{ov.project.name}</h2>
-          <dl className="params">
+      <section className="card intake" aria-labelledby="intake-name">
+        <header>
+          <h2 id="intake-name">{ov.project.name}</h2>
+          <button type="button" className="link" onClick={() => onGo("files")}><Icon name="file"/>Файлы проекта</button>
+        </header>
+        <div className="intake-sheet">
+          <dl className="intake-counts">
+            <div><dt>Файлы</dt><dd>{ov.files.length}</dd></div>
+            <div><dt>Распознано деталей</dt><dd>{ov.parts.length}</dd></div>
+          </dl>
+          <dl className="intake-params">
             <div><dt>Производство</dt><dd>{ov.params.production || <span className="miss">не прочитано из ТЗ</span>}</dd></div>
             <div><dt>Кз</dt><dd>{fmt(ov.params.load_factor) || <span className="miss">нет</span>}</dd></div>
-            <div><dt>Партия</dt><dd>{ov.params.batch || <button className="link" type="button" onClick={() => onGo("task")}>задать</button>}</dd></div>
+            <div><dt>Партия</dt><dd>{ov.params.batch || <button className="link" type="button" aria-label="Задать размер партии" onClick={() => onGo("task")}>задать</button>}</dd></div>
           </dl>
         </div>
       </section>
-      <section className="card banner">
-        <div className="bn-text">
-          <b className="bn-num">{s.steps_confirmed}<small> из {s.steps_total}</small></b>
-          <span>этапов сверено по {ov.parts.length} {plural(ov.parts.length, "детали", "деталям", "деталям")}</span>
-        </div>
+      <section className="card intake-route" aria-labelledby="intake-route-title">
+        <h2 id="intake-route-title">Подготовка маршрута</h2>
+        <p role="status">{running ? "Рассчитываем черновики…" : !ov.parts.length ? "Добавьте чертежи деталей в PDF."
+          : !started ? "Черновики ещё не рассчитаны"
+          : <>Сверено {s.steps_confirmed} из {s.steps_total} этапов</>}</p>
         <button className="btn light big" type="button" disabled={running || !ov.parts.length} onClick={onRunAll}>
           {running ? <span className="spin" aria-hidden="true"/> : <Icon name={started ? "refresh" : "play"}/>}{started ? "Пересчитать черновики" : "Рассчитать черновики по всем деталям"}</button>
       </section>
     </div>
 
-    {projQ.length > 0 && <section className="card pq">
-      <Icon name="warn"/><div><b>Нужно для расчёта</b>{projQ.map((x, i) => <span key={i}>{x.label}: {x.text}</span>)}</div>
-      <button className="btn" type="button" onClick={() => onGo("task")}>Открыть ТЗ</button>
-    </section>}
+    <FileWarnings warnings={ov.warnings} onMore={() => onGo("files")}/>
+    {projQ.map(x => <section key={x.field} className="card pq">
+      <Icon name="warn"/>
+      <div><b>{x.label}</b><span>{x.text}</span></div>
+      {x.field === "files"
+        ? <button className="btn" type="button" onClick={() => onGo("files")}>Открыть файлы</button>
+        : <button className="btn" type="button" onClick={() => onGo("task")}>Открыть ТЗ</button>}
+    </section>)}
 
     <section className="card stages">
       <div className="stages-head">

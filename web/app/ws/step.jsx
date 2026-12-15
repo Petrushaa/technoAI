@@ -448,7 +448,7 @@ function StageActions({n, onGo, disabled}) {
   </div>;
 }
 
-export default function StepView({pid, part, n, focus, parts, onPart, onGo, captureAdvance, calculationVersion, batchRunning, onOpenSource, onEquipment, onCatalogFiles, refreshOverview, setDirty, hasDirty, trackSave, toast}) {
+export default function StepView({pid, part, n, focus, onGo, captureAdvance, calculationVersion, batchRunning, onOpenSource, onEquipment, onCatalogFiles, refreshOverview, setDirty, hasDirty, trackSave, toast}) {
   const base = `/api/ws/projects/${pid}/parts/${part}`;
   const [view, setView] = useState(null);
   const [busy, setBusy] = useState("");
@@ -656,11 +656,6 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, capt
             <Icon name="agent"/>{busy === "draft-part" ? "Предлагаю данные…" : partAction.label}
           </button>}
         </section>
-        {parts.length > 1 && <section className="card info">
-          <h3>Другие детали</h3>
-          <div className="plist2">{parts.filter(p => p.id !== part).map(p => <button type="button" key={p.id} onClick={() => onPart(p)}>
-            <span>{p.title}</span><span className="count">{p.done} из 8</span></button>)}</div>
-        </section>}
       </aside>
 
       <div className="wiz-main">

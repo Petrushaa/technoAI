@@ -588,6 +588,11 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
   await clickRole("Рассчитать черновики по всем деталям");
   await eventually(()=>visible("Пересчитать черновики"),60000);
   await eventually(()=>runJS("document.querySelectorAll('.stages .stepper li').length===8&&document.querySelectorAll('.stage-parts .sp-row').length===4"));
+  assert.ok(await clickText(".partnav .lbl","Вал 2"));
+  await eventually(()=>runJS("document.querySelector('.wh-part')?.textContent==='Вал 2'"));
+  assert.equal(await runJS("document.querySelectorAll('.side .partnav').length"),4,"All four parts remain in the sidebar");
+  assert.equal(await runJS("[...document.querySelectorAll('.wiz-left h3')].some(h=>h.textContent==='Другие детали')"),false,
+    "The stage must not repeat the sidebar's part list");
   await clickText(".partnav .lbl","Вал 1");
   await eventually(()=>runJS("document.querySelectorAll('.stage-picker .stage-choice').length===8"));
   assert.ok(await openStage(3));

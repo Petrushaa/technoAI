@@ -442,11 +442,11 @@ kbd{display:inline-flex;align-items:center;height:20px;padding:0 6px;border-radi
 /* Imported operation titles, stock IDs and PDF filenames can be one long word. */
 .wiz{overflow-wrap:anywhere}
 .wiz .group>header .code{flex:none}
-.wiz .group>header h3,.wiz .choice,.wiz .fmeta .line>*,.wiz .plist2 button>span:first-child{min-width:0}
+.wiz .group>header h3,.wiz .choice,.wiz .fmeta .line>*{min-width:0}
 .wiz .choice{grid-template-columns:minmax(0,1fr)}
 .wiz .src{min-width:0;white-space:normal}
 .wiz .src span{min-width:0;white-space:normal;overflow:visible;text-overflow:clip}
-.wiz .src .i,.wiz .plist2 .count{flex:none}
+.wiz .src .i{flex:none}
 .wiz .ro{white-space:pre-wrap}
 .wiz .fval textarea {width:100%;height:auto;min-height:62px;padding-block:7px;resize:vertical}
 .wiz .fval:has([aria-invalid]){flex-wrap:wrap}
@@ -466,9 +466,6 @@ kbd{display:inline-flex;align-items:center;height:20px;padding:0 6px;border-radi
 .info dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 12px;margin:0;font-size:13px;line-height:19px}
 .info dt{color:var(--mut)}
 .info dd{margin:0;overflow-wrap:anywhere}
-.plist2{display:grid;gap:2px}
-.plist2 button{display:flex;justify-content:space-between;gap:8px;padding:8px 10px;border:0;border-radius:8px;background:transparent;text-align:left;color:var(--tx)}
-.plist2 button:hover{background:var(--raise)}
 .todo,.ai-card{padding:16px;display:grid;gap:10px}
 .todo-h{display:flex;align-items:center;gap:10px}
 .todo p,.ai-card p{color:var(--sec);font-size:13px;line-height:20px}

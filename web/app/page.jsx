@@ -323,7 +323,7 @@ export default function Page() {
         onProblems={() => go({type: "problems"})} onGo={type => go({type})}/>;
       case "problems": return <ProblemsView ov={ov} onOpenStep={openStep} onTask={() => go({type: "task"})}/>;
       case "step": return <StepView key={[pid, view.part, view.n, draftEpoch].join(":")} pid={pid} part={view.part} n={view.n} focus={focus} setDirty={setDirty} hasDirty={hasDirty} trackSave={trackSave} toast={toast}
-        parts={ov.parts} onPart={openPart} calculationVersion={calculationVersion} batchRunning={running}
+        calculationVersion={calculationVersion} batchRunning={running}
         onGo={(n, field) => n === "release" ? go({type: "release"}) : openStep(view.part, n, field)}
         captureAdvance={() => {
           const from = transitionId.current;

@@ -314,16 +314,16 @@ function OpsEditor({ops, kinds = [], onSave, setDirty}) {
 function AgentResult({res, fields, onClose, onField, stage}) {
   const differ = fields.filter(f => f.proposal?.by === "agent" && f.proposal.key && f.proposal.key !== f.value
     && f.status !== "confirmed").length;
-  return <section className="agent" aria-live="polite" aria-label={res.from_sources ? "Результат по источникам" : "Ответ ИИ"}>
-    <h3><Icon name="agent"/>{res.from_sources ? "Результат по источникам" : "ИИ-помощник"}
-      <button className="btn small ghost" style={{marginLeft: "auto"}} type="button" onClick={onClose}>Закрыть</button></h3>
-    {res.error ? <p className="err">{res.error}</p> : <>
+  return <div className="stage-ai-result" aria-live="polite">
+    <header><h4>{res.from_sources ? "Результат по источникам" : res.review ? "Результат проверки" : "Результат"}</h4>
+      <button className="btn small ghost" type="button" aria-label="Скрыть результат" onClick={onClose}><Icon name="x"/></button></header>
+    {res.error ? <p className="err" role="alert">{res.error}</p> : <>
       <p>{res.draft
         ? res.applied.length
           ? `Оценок добавлено: ${res.applied.length}. Сверьте каждое значение и его обоснование.`
           : res.remaining?.length ? "Ничего не заполнено: для полей ниже нужен источник."
           : "Значения не добавлены. Проверьте замечания."
-        : res.review ? "Проверка завершена. Если замечание связано с полем, нажмите на него, чтобы перейти к этому полю."
+        : res.review ? "Проверка завершена."
         : res.applied.length
         ? differ
           ? `Предложений: ${res.applied.length}, из них с выбором программы расходятся ${differ}. Они отмечены у операций ниже: нажмите «Взять этот вариант» или оставьте свой.`
@@ -346,13 +346,13 @@ function AgentResult({res, fields, onClose, onField, stage}) {
     </>}
     {!res.error && !res.review && <p className="was">{res.draft ? (res.from_sources ? "Проверьте применимость выдержки перед подтверждением." : "Оценка ИИ не заменяет заводскую норму.") :
       "Станки и инструмент выбираются только из кандидатов программы."}</p>}
-  </section>;
+  </div>;
 }
 
-function Remarks({list, fields, stage, onField}) {
+function Remarks({list, fields, stage, onField, saved}) {
   if (!list?.length) return null;
-  return <section className="group">
-    <header><h3>Замечания ИИ</h3><span className="count">{list.length}</span></header>
+  return <section className="stage-ai-remarks">
+    <header><h4>{saved ? "Сохранённые замечания" : stage === 8 ? "Замечания к источникам" : "Замечания ИИ"}</h4><span className="count">{list.length}</span></header>
     <ul className="remarks">{list.map((r, i) => {
       const field = reviewTarget(r.field, fields, stage);
       return <li key={i}>{field
@@ -455,6 +455,7 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, capt
   const [agent, setAgent] = useState(false);
   const [consent, setConsent] = useState(null);
   const reviewRoot = useRef(null);
+  const stageAiButton = useRef(null);
   const [visionConsent, setVisionConsent] = useState(false);
   const [err, setErr] = useState("");
   const draftStage = [4, 6, 7, 8].includes(n);
@@ -607,7 +608,8 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, capt
     focusReviewField(row);
   };
 
-  return <div ref={reviewRoot} inert={(batchRunning || undefined)} aria-busy={batchRunning}
+  return <>
+  <div ref={reviewRoot} inert={batchRunning || undefined} aria-busy={batchRunning}
     className={"wiz" + (stale ? " stale" : "")}>
     {consent && !stale && <AiConsent action={consent === "part" ? partAction : stageAction}
       onCancel={() => setConsent(null)} onRun={() => {
@@ -701,6 +703,9 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, capt
             </section>;
           })}
         </>}
+        <nav className="stage-footer" aria-label="Переход между этапами">
+          <StageActions n={n} onGo={onGo} disabled={busy === "draft-part"}/>
+        </nav>
       </div>
 
       <aside className="wiz-right">
@@ -732,21 +737,24 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, capt
           {s.state !== "new" && primary?.do !== compute && <button className="btn wide" type="button" disabled={!!busy} onClick={compute}><Icon name="refresh"/>Пересчитать этап</button>}
         </section>
         {s.state !== "new" && <section className="card ai-card">
-          <div className="todo-h"><Icon name="agent"/><h3>{n === 8 ? "Нормы из источника" : "ИИ-помощник"}</h3></div>
+          <div className="todo-h"><Icon name={n === 8 ? "book" : "agent"}/><h3>{n === 8 ? "Нормы из источника" : n === 1 || n === 2 ? "Проверка полей с ИИ" : "Предложения ИИ"}</h3></div>
           <p>{n === 3 || n === 5 ? "Предложит станок или инструмент из кандидатов программы и объяснит выбор." : draftStage ? (n === 7 ? "Предложит содержание переходов и отметит, что нужно сверить. Список операций не меняется."
             : n === 8 ? "Перенесёт явно подписанные значения из выдержек без отправки в ИИ. Программа считает итоги. Уже заполненные поля не изменятся."
             : "Предложит значения с пояснениями. Уже заполненные поля не изменятся.")
-            : "Проверит поля этапа и напишет замечания."} Решение остаётся за вами.</p>
-          <button className="btn wide" type="button" disabled={!!busy || stale} onClick={requestStageAi}>
-            {busy === "agent" ? <span className="spin" aria-hidden="true"/> : <Icon name="agent"/>}{busy === "agent" ? n === 8 ? "Разбираю выдержки…" : "ИИ проверяет…" : stageAction.label}</button>
+            : "ИИ проверит поля этого этапа. Замечания появятся ниже."} Решение остаётся за вами.</p>
+          <button className="btn wide" ref={stageAiButton} type="button" disabled={!!busy || stale} onClick={requestStageAi}>
+            <Icon name={n === 8 ? "book" : "agent"}/>{stageAction.label}</button>
+          {busy === "agent" && <p className="stage-ai-pending" role="status"><span className="spin" aria-hidden="true"/>
+            {n === 8 ? "Разбираю выдержки…" : n === 1 || n === 2 ? "ИИ проверяет поля…" : "ИИ готовит предложения…"}</p>}
+          {agent && <AgentResult res={agent} fields={view.fields} stage={n} onField={goToField}
+            onClose={() => { stageAiButton.current?.focus({preventScroll: true}); setAgent(null); }}/>}
+          {agent?.review && !agent.error && !view.remarks?.length && <p className="stage-ai-status" role="status">Замечаний нет.</p>}
+          <Remarks list={view.remarks} fields={view.fields} stage={n} onField={goToField} saved={!agent || !!agent.error}/>
         </section>}
-        {!stale && <StepQuestion key={base + ":" + n} base={base} n={n} disabled={!!busy}/>}
-        {agent && <AgentResult res={agent} fields={view.fields} stage={n} onField={goToField} onClose={() => setAgent(null)}/>}
-        {s.state !== "new" && <Remarks list={view.remarks} fields={view.fields} stage={n} onField={goToField}/>}
       </aside>
     </div>
-    <nav className="stage-footer" aria-label="Переход между этапами">
-      <StageActions n={n} onGo={onGo} disabled={busy === "draft-part"}/>
-    </nav>
-  </div>;
+  </div>
+  {!stale && <StepQuestion key={base + ":" + n} base={base} n={n} partTitle={view.part.title}
+    stageTitle={STEP_NAMES[n - 1]} disabled={!!busy} blocked={batchRunning}/>}
+  </>;
 }

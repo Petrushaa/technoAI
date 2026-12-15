@@ -1,9 +1,10 @@
 // Start from the isolated launcher: node Launch-TechnoAI.mjs --browser-test.
 import {spawn} from "node:child_process";
 import assert from "node:assert/strict";
-import {mkdtemp,readFile,rm,mkdir,writeFile} from "node:fs/promises";
+import {mkdtemp,readFile,rm,writeFile} from "node:fs/promises";
 import {existsSync,realpathSync} from "node:fs";
 import {basename,join,resolve,sep} from "node:path";
+import {tmpdir} from "node:os";
 import {DEMO_PDF} from "./launch-isolation.mjs";
 
 const work=process.env.TECHNOAI_TEST_WORKSPACE;
@@ -48,8 +49,11 @@ try{
   const url=targets.find(t=>t.type==="page"&&t.url.startsWith("about:blank")).webSocketDebuggerUrl;
   ws=new WebSocket(url); const slots=new Map(), browserExceptions=[];let seq=0, confirmLeave=false, dialogs=0;
   let holdProjectList=mode==="demo", heldProjectList=null, rejectUpload=false, uploadRequests=0, runRequests=0;
-  const testFailure=(requestId,detail)=>call("Fetch.fulfillRequest",{requestId,responseCode:503,
-    responseHeaders:[{name:"Content-Type",value:"application/json"}],body:Buffer.from(JSON.stringify({detail})).toString("base64")});
+  const stageRequests=[];
+  let holdBatch=false, heldBatch=null;
+  const reply=(requestId,payload,status=200)=>call("Fetch.fulfillRequest",{requestId,responseCode:status,
+    responseHeaders:[{name:"Content-Type",value:"application/json"}],body:Buffer.from(JSON.stringify(payload)).toString("base64")});
+  const testFailure=(requestId,detail)=>reply(requestId,{detail},503);
   ws.onmessage=e=>{const m=JSON.parse(e.data);
     if(m.method==="Fetch.requestPaused"){
       const {requestId,request}=m.params;
@@ -58,7 +62,14 @@ try{
       if(allowed && url.pathname==="/backend/ws/projects" && request.method==="GET" && holdProjectList){
         holdProjectList=false;heldProjectList=requestId;return;
       }
-      if(allowed && url.pathname.endsWith("/run") && request.method==="POST")runRequests++;
+      if(allowed && url.pathname.endsWith("/run") && request.method==="POST"){
+        runRequests++;
+        if(holdBatch){holdBatch=false;heldBatch=requestId;return;}
+      }
+      if(allowed && /\/steps\/\d+\/(ask-question|agent-ask)$/.test(url.pathname) && request.method==="POST"){
+        stageRequests.push({requestId,path:url.pathname,body:request.postData?JSON.parse(request.postData):null});
+        return; // Always held for a synthetic response, never forwarded to an external model.
+      }
       if(allowed && url.pathname==="/backend/ws/projects/upload" && request.method==="POST"){
         uploadRequests++;
         if(rejectUpload){rejectUpload=false;void testFailure(requestId,"Проверка: сервер временно недоступен.").catch(()=>{});return;}
@@ -79,14 +90,18 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
   const clickText=(selector,phrase)=>runJS("((q,t)=>{const e=[...document.querySelectorAll(q)].find(b=>b.textContent.trim()===t);if(!e)return false;e.click();return true;})("+JSON.stringify(selector)+","+JSON.stringify(phrase)+")");
   const typeValue=(selector,value)=>runJS("((selector,value)=>{const el=document.querySelector(selector);if(!el)return false;const Proto=el.tagName==='TEXTAREA'?HTMLTextAreaElement:HTMLInputElement;Object.getOwnPropertyDescriptor(Proto.prototype,'value').set.call(el,value);el.dispatchEvent(new Event('input',{bubbles:true}));return true;})("+JSON.stringify(selector)+","+JSON.stringify(value)+")");
   const sameSize=()=>runJS("document.documentElement.scrollWidth<=document.documentElement.clientWidth+1");
+  let captureDir;
   async function checkLayout(width,height,tag){
     await viewport(width,height);
     await eventually(()=>runJS("window.innerWidth==="+width));
     if(!(await sameSize()))throw new Error("Horizontal overflow: "+tag);
     if(process.env.TECHNOAI_QA_IMAGES==="1"){
-      await mkdir("runtime",{recursive:true});
+      if(!captureDir){
+        captureDir=await mkdtemp(join(tmpdir(),"technoai-qa-"));
+        console.log("QA screenshots: "+captureDir);
+      }
       const capture=await call("Page.captureScreenshot",{format:"png",fromSurface:true});
-      await writeFile("runtime/workbench-"+tag+".png",Buffer.from(capture.data,"base64"));
+      await writeFile(join(captureDir,"workbench-"+tag+".png"),Buffer.from(capture.data,"base64"));
     }
   }
   const intakeCounts=()=>runJS("Array.from(document.querySelectorAll('.intake-counts dd'),d=>Number(d.textContent))");
@@ -218,6 +233,191 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
 
     // Desktop rail and theme are independent preferences; the mobile menu stays expanded.
     const tap = selector => runJS("(q=>{const el=document.querySelector(q);if(!el)return false;el.click();return true})("+JSON.stringify(selector)+")");
+    async function checkStageAssistant(){
+      const trigger=".stage-chat-trigger", panel=".stage-chat-panel", form=".stage-question-form";
+      const field=form+" textarea", submit=form+" button[type=submit]";
+      const include=form+" .question-check:nth-of-type(2) input", consent=form+" .question-check:nth-of-type(3) input";
+      const checkCard=".wiz-right .ai-card";
+      const checked=q=>runJS("document.querySelector("+JSON.stringify(q)+").checked");
+      const buttonDisabled=q=>runJS("document.querySelector("+JSON.stringify(q)+").disabled");
+      const chatOpen=()=>runJS("document.querySelector('.stage-chat-trigger')?.getAttribute('aria-expanded')==='true'");
+      const press=async(key,code,vk)=>{
+        for(const type of ["keyDown","keyUp"]) await call("Input.dispatchKeyEvent",{type,key,code,windowsVirtualKeyCode:vk,
+          ...(type==="keyDown"&&key===" "?{text:" "}:{})});
+      };
+      const escape=()=>press("Escape","Escape",27);
+      const triggerFocus=()=>runJS("document.activeElement===document.querySelector('.stage-chat-trigger')");
+      for(const [w,h] of [[1440,900],[1150,770],[390,640],[320,568]]){
+        await viewport(w,h);
+        await eventually(()=>runJS("innerWidth==="+w));
+        const layout=await runJS(`(()=>{
+          const view=document.querySelector('.view'),box=q=>document.querySelector(q).getBoundingClientRect();
+          view.scrollTop=0;const top=box('.stage-chat-trigger');
+          view.scrollTop=view.scrollHeight;const bottom=box('.stage-chat-trigger'), main=box('.wiz-main'), buttons=box('.stage-footer .wh-nav');
+          const next=document.querySelector('.stage-footer [data-next-stage]'), edge=next.getBoundingClientRect();
+          return {firstDisabled:document.querySelector('.stage-footer [data-prev-stage]').disabled,
+            centered:Math.abs(main.left+main.right-buttons.left-buttons.right)<2,
+            fixed:top.top===bottom.top&&top.left===bottom.left&&bottom.right<=innerWidth-8&&bottom.bottom<=innerHeight-8,
+            nextReachable:next.contains(document.elementFromPoint(edge.left+edge.width/2,edge.top+edge.height/2)),
+            scrollsVertically:view.scrollWidth<=view.clientWidth+1&&(view.scrollHeight===view.clientHeight||view.scrollTop>0)};
+        })()`);
+        assert.equal(layout.firstDisabled,true);
+        assert.equal(layout.centered,true,"Footer centered beneath main data at "+w);
+        assert.equal(layout.fixed,true,"Launcher fixed in viewport at "+w);
+        assert.equal(layout.nextReachable,true,"Footer next button not covered at "+w);
+        assert.equal(layout.scrollsVertically,true,"Step fits at "+w);
+      }
+      await runJS("document.querySelector('.view').scrollTop=0");
+      await viewport(1440,900);
+      await eventually(()=>runJS("innerWidth===1440"));
+      assert.equal(await runJS("(()=>{const b=document.querySelector('.stage-chat-trigger');b.focus();return document.activeElement===b})()"),true);
+      await press(" ","Space",32);
+      await eventually(chatOpen,5000);
+      assert.equal(await runJS("document.activeElement===document.querySelector('.stage-chat-head h3')"),true);
+      assert.equal(await runJS("document.querySelector('.stage-chat-head p').textContent.includes('Этап 1: Заготовка')"),true);
+      assert.equal(await checked(include),false);
+      assert.equal(await checked(consent),false);
+      assert.equal(await buttonDisabled(submit),true);
+      assert.ok(await tap(consent));
+      assert.equal(await buttonDisabled(submit),true,"Blank question cannot be submitted");
+      assert.ok(await typeValue(field,"  Мой вопрос о заготовке  "));
+      await eventually(()=>buttonDisabled(submit));
+      const submitForm=()=>runJS("document.querySelector('.stage-question-form').requestSubmit()");
+      await submitForm();
+      assert.equal(stageRequests.length,0,"Typing/opening cannot send a request");
+      assert.ok(await tap(consent));
+      assert.ok(await tap(include));
+      assert.equal(await checked(consent),false,"Changing the shared data needs new consent");
+      await escape();
+      await eventually(triggerFocus);
+      assert.equal(await chatOpen(),false);
+      assert.ok(await tap(trigger));
+      await eventually(chatOpen);
+      assert.equal(await runJS("document.querySelector('.stage-question-form textarea').value"),"  Мой вопрос о заготовке  ");
+      assert.equal(await checked(consent),false);
+      assert.ok(await tap(include));
+      assert.ok(await tap(consent));
+      await runJS("(()=>{const form=document.querySelector('.stage-question-form');form.requestSubmit();form.requestSubmit()})()");
+      const first=await eventually(()=>stageRequests[0]);
+      assert.deepEqual(first.body,{question:"Мой вопрос о заготовке",allow_external:true,include_fields:false});
+      assert.ok(first.path.endsWith("/steps/1/ask-question"));
+      assert.equal(stageRequests.length,1,"Double activation sends a single question");
+      await eventually(()=>visible("ИИ отвечает…"));
+      assert.ok(await tap(panel+" .stage-chat-head button"));
+      await eventually(triggerFocus);
+      await reply(first.requestId,{answer:"Тестовый ответ. <img src=qa-should-not-load>\n"+"Пояснение по заготовке. ".repeat(110)});
+      assert.ok(await tap(trigger));
+      await eventually(()=>visible("Тестовый ответ."));
+      assert.equal(await runJS("!!document.querySelector('.stage-chat-log img')"),false,"Answer stays plain text");
+
+      for(const theme of ["light","dark"]){
+        await viewport(1440,900);
+        assert.ok(await tap(".side-head .theme button:nth-child("+(theme==="light"?1:2)+")"));
+        await eventually(()=>runJS("document.documentElement.dataset.theme==="+JSON.stringify(theme)));
+        for(const [w,h] of [[1440,900],[390,640],[320,568],[640,360],[390,360]]){
+          await checkLayout(w,h,"stage-chat-"+theme+"-"+w);
+          const fits=await runJS(`(()=>{
+            const node=q=>document.querySelector(q),box=q=>node(q).getBoundingClientRect();
+            const p=box('.stage-chat-panel'),close=box('.stage-chat-head button'),form=node('.stage-question-form');
+            form.scrollTop=form.scrollHeight;
+            const send=box('.stage-question-form button');
+            const log=node('.stage-chat-log'),view=node('.view'),old=view.scrollTop;
+            log.scrollTop=0;const canReadStart=log.scrollTop===0;
+            log.scrollTop=log.scrollHeight;
+            return p.left>=8&&p.right<=innerWidth-8&&p.top>=8&&p.bottom<innerHeight&&
+              close.width>=44&&close.top>=p.top&&send.bottom<=p.bottom&&send.top>=p.top&&
+              canReadStart&&log.scrollTop>0&&log.clientHeight>=55&&view.scrollTop===old&&
+              node('.stage-chat-panel').contains(document.elementFromPoint(close.left+close.width/2,close.top+close.height/2))&&
+              node('.stage-question-form button').contains(document.elementFromPoint(send.left+send.width/2,send.top+send.height/2));
+          })()`);
+          assert.ok(fits,"Chat has readable answer, independent scroll, and reachable close/send at "+w+" "+theme);
+        }
+      }
+      await viewport(1440,900);
+      assert.ok(await typeValue(field,"Новый вопрос с полями"));
+      assert.ok(await tap(include));
+      assert.ok(await tap(consent));
+      await submitForm();
+      const second=await eventually(()=>stageRequests[1]);
+      assert.deepEqual(second.body,{question:"Новый вопрос с полями",allow_external:true,include_fields:true});
+      await testFailure(second.requestId,"Тестовая ошибка чата.");
+      await eventually(()=>runJS("document.querySelector('.stage-question-form [role=alert]')?.textContent.includes('Тестовая ошибка чата.')"));
+      assert.equal(await runJS("document.querySelector('.stage-question-form textarea').value"),"Новый вопрос с полями");
+      assert.equal(await buttonDisabled(submit),true,"Retry requires new consent");
+      assert.ok(await visible("Тестовый ответ."));
+
+      const stepPath=first.path.replace(/^\/backend\//,"").replace(/\/ask-question$/,"");
+      const view=await get(stepPath);
+      const linked=view.fields.find(f=>f.id);
+      assert.ok(linked,"Demo step has a field for the review link");
+      assert.ok(await clickText(checkCard+" button","Проверить поля с ИИ"));
+      await eventually(()=>runJS("!!document.querySelector('dialog.ai-consent[open]')"));
+      await escape();
+      await eventually(()=>runJS("!document.querySelector('dialog.ai-consent[open]')"));
+      assert.equal(await chatOpen(),true,"Native confirmation owns Escape when on top");
+      assert.equal(stageRequests.length,2,"Opening/canceling review does not send anything");
+      await escape();
+      await eventually(triggerFocus);
+      assert.ok(await clickText(checkCard+" button","Проверить поля с ИИ"));
+      await eventually(()=>runJS("!!document.querySelector('dialog.ai-consent[open]')"));
+      assert.ok(await clickText("dialog.ai-consent button","Отправить на проверку"));
+      const review=await eventually(()=>stageRequests[2]);
+      assert.ok(review.path.endsWith("/steps/1/agent-ask"));
+      await eventually(()=>visible("ИИ проверяет поля…"));
+      await reply(review.requestId,{
+        view:{...view,remarks:[{field:linked.id,text:"Тестовое замечание к полю."}]},
+        model:"fixture",result:{applied:[],rejected:[]},
+      });
+      await eventually(()=>runJS("document.querySelector('.ai-card .stage-ai-remarks')?.textContent.includes('Тестовое замечание к полю.')"));
+      await checkLayout(1440,900,"stage-review-dark-1440");
+      assert.ok(await tap(checkCard+" .stage-ai-remarks .remark-link"));
+      assert.equal(await runJS("document.activeElement.closest('.frow')?.id"),"f-"+linked.id);
+      assert.ok(await clickText(checkCard+" button","Проверить поля с ИИ"));
+      await eventually(()=>runJS("!!document.querySelector('dialog.ai-consent[open]')"));
+      assert.ok(await clickText("dialog.ai-consent button","Отправить на проверку"));
+      const failedReview=await eventually(()=>stageRequests[3]);
+      await testFailure(failedReview.requestId,"Тестовая ошибка проверки.");
+      await eventually(()=>visible("Тестовая ошибка проверки."));
+      assert.ok(await runJS("document.querySelector('.ai-card .stage-ai-remarks h4')?.textContent==='Сохранённые замечания'"));
+      assert.equal(await visible("Замечаний нет."),false);
+      assert.ok(await clickText(checkCard+" button","Проверить поля с ИИ"));
+      await eventually(()=>runJS("!!document.querySelector('dialog.ai-consent[open]')"));
+      assert.ok(await clickText("dialog.ai-consent button","Отправить на проверку"));
+      const emptyReview=await eventually(()=>stageRequests[4]);
+      await reply(emptyReview.requestId,{view:{...view,remarks:[]},model:"fixture",result:{applied:[],rejected:[]}});
+      await eventually(()=>visible("Замечаний нет."));
+
+      assert.ok(await tap(trigger));
+      await eventually(chatOpen);
+      holdBatch=true;
+      assert.ok(await tap(".side-project .run"));
+      await eventually(()=>heldBatch);
+      assert.equal(await runJS("document.querySelector('.stage-chat').inert"),true,"Chat obeys the batch interaction guard");
+      await submitForm();
+      assert.equal(stageRequests.length,5);
+      await testFailure(heldBatch,"Тестовое завершение пакета.");
+      await eventually(()=>runJS("!document.querySelector('.stage-chat').inert"));
+      assert.ok(await visible("Тестовый ответ."),"Review and batch state did not replace the chat");
+      assert.ok(await tap(consent));
+      await submitForm();
+      const late=await eventually(()=>stageRequests[5]);
+      assert.ok(await openStage(2));
+      await eventually(()=>currentStage(2));
+      assert.ok(await tap(trigger));
+      await eventually(chatOpen);
+      await reply(late.requestId,{answer:"Ответ от прежнего этапа"});
+      await sleep(100);
+      assert.equal(await runJS("document.querySelector('.stage-question-form textarea').value"),"");
+      assert.equal(await checked(include),false);
+      assert.equal(await visible("Тестовый ответ."),false);
+      assert.equal(await visible("Ответ от прежнего этапа"),false);
+      await escape();
+      await eventually(triggerFocus);
+      await viewport(1440,900);
+      assert.ok(await tap(".side-head .theme button:first-child"));
+      await eventually(()=>runJS("document.documentElement.dataset.theme==='light'"));
+      console.log("STAGE_ASSISTANT_OK: four widths, two themes, fixed launcher, centered nav, chat consent/retry/isolation, linked review and batch guard");
+    }
     const railWidth = () => runJS("document.querySelector('.side').getBoundingClientRect().width");
     const markBeforeTheme=()=>runJS("(()=>{const mark=document.querySelector('.side-brand-theme .brand-mark');const theme=document.querySelector('.side-brand-theme .theme');if(!mark||!theme)return false;const a=mark.getBoundingClientRect(),b=theme.getBoundingClientRect();return a.width>0&&a.right<b.left&&Math.abs((a.top+a.bottom)-(b.top+b.bottom))<2})()");
     assert.equal(await railWidth(),264);
@@ -329,6 +529,10 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
     await eventually(()=>runJS("!!document.querySelector('.stage-picker [aria-current=step]')"));
     await checkLayout(820,800,"demo-step");
     await checkLayout(390,800,"demo-step-phone");
+    assert.ok(await openStage(1));
+    await eventually(()=>currentStage(1));
+    await checkStageAssistant();
+    await checkLayout(390,800,"demo-step-phone");
     assert.ok(await tap(".stage-picker summary"));
     assert.ok(await runJS("(()=>{const menu=document.querySelector('.stage-menu').getBoundingClientRect();return menu.left>=0&&menu.right<=window.innerWidth&&menu.height>0})()"));
     if(!(await openStage(8))) throw new Error("Cannot navigate to stage eight");
@@ -336,6 +540,7 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
     assert.equal(await runJS("document.querySelector('.stage-footer [data-next-stage]').textContent.trim()"),"К сводной");
     assert.ok(await tap(".stage-footer [data-next-stage]"));
     await eventually(()=>visible("Выпуск документов"));
+    assert.equal(await runJS("!!document.querySelector('.stage-chat-trigger')"),false,"Assistant is available only on stages");
     console.log("STAGE_NAV_OK: compact header scrolls away, eight stages, keyboard Escape, footer navigation and phone fit");
     await viewport(1440,900);
     assert.ok(await runJS("(()=>{const b=document.querySelector('button[aria-label=\"Все проекты\"]');if(!b)return false;b.click();return true})()"));

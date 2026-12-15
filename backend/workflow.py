@@ -16,7 +16,8 @@ from .recommendations import with_recommendations
 from .orchestrator import CHECK, NEED, develop, preset_revision
 from .production import Answers, DevelopmentInput, PRESET_ID
 from .profiles import Criteria, ProfileInput, builtin_profiles, configured, export_profile, profile_data, write_json
-from .engine import RESOURCE_POLICY
+from .engine import RESOURCE_POLICY, machine_row
+from .equipment_identity import IDENTITY_POLICY, find_machine, group_machines, machine_keys
 
 router = APIRouter(prefix="/api/project")
 Key = Annotated[str, Field(min_length=1, max_length=64)]
@@ -123,7 +124,7 @@ def parse_project_pdf(name, pdf):
     except Exception:
         raise HTTPException(422, "Не удалось прочитать PDF.") from None
     return {"id": digest[:20], "sha256": digest, "name": name, "pages": pages,
-            "fragments": fragments, "uploaded": True}
+            "fragments": fragments, "uploaded": True, **main.drawing_geometry(pdf, pages)}
 
 
 def current_source(doc, data, profile):
@@ -147,6 +148,7 @@ def render(doc, data, profile, config):
     output = develop(doc, effective, config["reviews"], revision, args, short_preset(profile))
     output["preset_revision"] = preset_revision(profile["id"], profile)
     output["resource_policy"] = RESOURCE_POLICY
+    output["equipment_identity"] = IDENTITY_POLICY
     output["order_requirements"] = config["requirements"]
     for op in output["operations"]:
         key = op["id"]
@@ -158,7 +160,8 @@ def render(doc, data, profile, config):
             preferred = config["assignments"].get(key) if kind == "equipment" else None
             candidates = op[kind]
             desired = preferred or (confirmed["key"] if confirmed else None)
-            choice = next((r for r in candidates if r["key"] == desired), None)
+            choice = (find_machine(candidates, desired) if kind == "equipment"
+                      else next((r for r in candidates if r["key"] == desired), None))
             op[field] = choice
             op[field+"_status"] = ("выбран для сравнения" if preferred else "сверено инженером") if choice else "не назначен"
         if key in config["invalidated"]:
@@ -182,11 +185,12 @@ def alternatives(result):
     options = []
     for op in result["operations"]:
         for machine in op["equipment"]:
-            if machine["key"] == (op["machine"] or {}).get("key"):
+            if (op["machine"] or {}).get("key") in machine_keys(machine):
                 continue
             options.append({"operation": op["id"], "number": op["number"], "machine": machine,
                             "previous": op["machine"], "status": CHECK,
-                            "basis": "Кандидат на ту же операцию по профилю. Проверьте паспорт и оснастку.",
+                            "basis": machine.get("identity_note") or
+                                     "Кандидат на ту же операцию по профилю. Проверьте паспорт и оснастку.",
                             "invalidates_time": op["time"] is not None})
     return options
 
@@ -261,9 +265,56 @@ def upload_work(options: str = Form(...), file: UploadFile = File(...)):
 
 @router.get("/work/{key}")
 def open_work(key: str, version: int | None = None):
-    result = store.record(main.DB, key, version)
+    result = read_snapshot(key, version)
     present_legacy(result["result"])
     return {**result, "history": store.history(main.DB, key)}
+
+
+def read_snapshot(key, version=None):
+    """Project pre-grouping snapshots for display without rewriting the saved decision."""
+    record = store.record(main.DB, key, version)
+    result, config = record["result"], record["config"]
+    if result.get("resource_policy") != RESOURCE_POLICY or result.get("equipment_identity") == IDENTITY_POLICY:
+        return record
+
+    excluded = set(config["excluded"]["equipment"])
+    blocked = []
+    if excluded:
+        # Old versions could exclude one PDF row and offer another row of the same
+        # model. Recover only the exact excluded keys, never add new candidates.
+        data = main.bundle()
+        if config["profile_id"] == PRESET_ID:
+            catalog = map(machine_row, data["equipment"])
+        else:
+            profile = all_profiles(data).get(config["profile_id"])
+            catalog = profile_data(profile, data, config["excluded"])["profile_equipment"] if profile else []
+        blocked = [r for r in catalog if r["key"] in excluded]
+    for op in result["operations"]:
+        old = op["equipment"]
+        op["equipment"] = group_machines([*old, *blocked], excluded)
+        if old and not op["equipment"]:
+            result["questions"].append({"id": "equipment." + op["id"], "status": NEED, "fields": [],
+                                        "message": f"{op['number']} · Кандидатов после исключения модели нет."})
+            result["steps"]["equipment"] = NEED
+        if op["machine"]:
+            choice = find_machine(op["equipment"], op["machine"]["key"])
+            if not choice:
+                op.update(previous_machine=op["machine"], identity_conflict=True, review_applies=False,
+                          invalidated="Ранее исключена та же модель станка. Сверьте назначение заново.",
+                          selected_machine=None, machine_status="не назначен", unit_min=None, setup_min=None,
+                          time=None, cutting=None)
+                result["questions"].append({"id": "recheck." + op["id"], "status": CHECK, "fields": [],
+                                            "message": f"{op['number']} · {op['invalidated']}"})
+            op["machine"] = choice
+    result["alternatives"] = alternatives(result)
+    result["comparison"] = comparison(result, config["criterion"])
+    result["summary"].update(questions=len(result["questions"]),
+                             with_unit_time=sum(o["unit_min"] is not None for o in result["operations"]),
+                             with_setup_time=sum(o["setup_min"] is not None for o in result["operations"]))
+    with_recommendations(result)
+    result["metrics"].update(recommendations=len(result["recommendations"]),
+                             gaps=sum(q["status"] == NEED for q in result["questions"]))
+    return record
 
 
 def present_legacy(result):
@@ -333,6 +384,9 @@ def differences(base, new):
         for field in ("machine", "tool"):
             if (a.get(field) or {}).get("key") != (b.get(field) or {}).get("key"):
                 fields[field] = [a.get(field), b.get(field)]
+        counts = [len(o.get("equipment", ())) for o in (a, b)]
+        if counts[0] != counts[1]:
+            fields["equipment_count"] = counts
         for field in ("unit_min", "setup_min"):
             if a.get(field) != b.get(field):
                 fields[field] = [a.get(field), b.get(field)]
@@ -351,7 +405,7 @@ def differences(base, new):
 
 
 def simulate(key, request):
-    base = store.record(main.DB, key)
+    base = read_snapshot(key)
     if request.version != base["version"]:
         raise HTTPException(409, "Проект изменился. Откройте актуальную версию.")
     data = main.bundle()
@@ -363,6 +417,10 @@ def simulate(key, request):
              or preset_revision(profile["id"], profile) != result["preset_revision"]
              or current_source(doc, data, profile) != result["source_revision"])
     old_operations = {o["id"]: o for o in result["operations"]}
+    for k, op in old_operations.items():
+        if op.get("identity_conflict"):
+            invalidate(config, [k], op["invalidated"])
+            config["assignments"].pop(k, None)
     if reset:
         present_legacy(result)
         config.update(profile_id=profile["id"], excluded={"equipment": [], "tools": []}, assignments={})
@@ -379,29 +437,38 @@ def simulate(key, request):
         config["answers"].pop("allowances", None)
         invalidate(config, old_operations, "Уточнены данные детали или заготовки.")
         config["assignments"].clear()
+    # One row key stays canonical for the candidate. A request using any legacy
+    # citation means the same exclusion, including on other affected operations.
+    canonical = {alias: row["key"] for op in old_operations.values() for row in op["equipment"]
+                 for alias in machine_keys(row)}
     for kind, field, keys in (("equipment", "machine", request.equipment_out),
                               ("tools", "tool", request.tools_out)):
+        aliases = canonical if kind == "equipment" else {}
+        keys = {aliases.get(k, k) for k in keys}
         known = {item["key"] for o in old_operations.values() for item in o[kind]}
         known.update(o[field]["key"] for o in old_operations.values() if o[field])
         if set(keys) - known:
             raise HTTPException(422, "Ресурс отсутствует в текущем проекте.")
         config["excluded"][kind] = sorted(set(config["excluded"][kind]) | set(keys))
-        impacted = [k for k, o in old_operations.items() if o[field] and o[field]["key"] in keys]
+        impacted = [k for k, o in old_operations.items() if o[field]
+                    and aliases.get(o[field]["key"], o[field]["key"]) in keys]
         invalidate(config, impacted, "Назначенный ресурс недоступен.")
         if kind == "equipment":
             for k in impacted:
                 config["assignments"].pop(k, None)
     for k, machine in request.assignments.items():
         op = old_operations.get(k, {})
-        if machine in config["excluded"]["equipment"] or machine not in {r["key"] for r in op.get("equipment", [])}:
+        choice = find_machine(op.get("equipment", []), machine)
+        if not choice or not machine_keys(choice).isdisjoint(config["excluded"]["equipment"]):
             raise HTTPException(422, "Станок не входит в доступные варианты операции.")
-        if (op.get("machine") or {}).get("key") != machine:
+        if (op.get("machine") or {}).get("key") not in machine_keys(choice):
             invalidate(config, [k], "Изменено назначение станка.")
             config["assignments"][k] = machine
     if request.answers:
         apply_answers(config, request.answers)
     new = render(doc, data, profile, config)
-    token = sha256(write_json([key, base["version"], config, new["source_revision"], new["preset_revision"]]).encode()).hexdigest()
+    token = sha256(write_json([key, base["version"], config, new["source_revision"],
+                               new["preset_revision"], IDENTITY_POLICY]).encode()).hexdigest()
     return base, config, new, token
 
 
@@ -424,7 +491,7 @@ def apply_work(key: str, request: Changes):
 
 @router.get("/work/{key}/export.xlsx")
 def work_export(key: str, version: int | None = None):
-    rec = store.record(main.DB, key, version)
+    rec = read_snapshot(key, version)
     p = rec["result"]
     data = main.bundle()
     profile = lookup(rec["config"]["profile_id"], all_profiles(data))

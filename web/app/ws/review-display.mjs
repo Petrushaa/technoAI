@@ -12,6 +12,7 @@ export function fieldDisplayStatus(field, stepState) {
   if (status === "confirmed" && (stepState === "recheck" || field.recheck || field.plant_issue || field.provisional))
     return {tone: "history", text: "Ранее сверено"};
   if (field.recheck || field.plant_issue) return {tone: "recheck", text: "Требует сверки"};
+  if (status === "auto" && field.title_cell) return {tone: "suggestion", text: "На сверку"};
   if (status === "agent")
     return {tone: "suggestion", text: field.ai_draft?.source_kind === "norm_excerpt" ? "Из источника, не сверено" : "Предложение ИИ, не сверено"};
   const tone = {confirmed:"confirmed", skipped:"new", empty:"questions", edited:"computed", auto:"computed"}[status] || "new";

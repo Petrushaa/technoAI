@@ -10,7 +10,7 @@ import re
 from threading import Lock
 from typing import NamedTuple
 
-from .part_geometry import MASS_LABEL, MATERIAL, PAIR, ROWS, TABLE_HEADER, printed_facts, scan, table_quantity
+from .part_geometry import MASS_LABEL, MATERIAL, N, PAIR, ROWS, TABLE_HEADER, printed_facts, scan, table_quantity
 
 # PDFium is not thread-safe, including across documents and OCR rendering.
 PDFIUM_LOCK = Lock()
@@ -195,7 +195,78 @@ def _visible_rows(api, page, layer, rows):
     return [(line, blocked) for line, indices, blocked in rows if all(map(has_ink, indices))]
 
 
-def _page_text(api, page, raw, normalize):
+def _title_mass_cell(api, page, layer, count):
+    """Locate two adjacent title columns, never a number following a GOST in stream order.
+
+    Italic CAD fonts can have a skewed glyph matrix even on horizontal baselines.
+    Use ink boxes rather than the cardinal-angle filter used for narrative lines.
+    All tolerances are relative to the measured column pitch, not a particular PDF.
+    """
+    text = "".join(chr(api.FPDFText_GetUnicode(layer, i)) for i in range(count))
+    headers = list(re.finditer(r"\b(Масса)\s+(Масштаб)\b", text, re.I))
+    if len(headers) != 1 or not hasattr(api, "FPDFPageObj_SetIsActive"):
+        return None
+    header = headers[0]
+    mass_ids, scale_ids = (list(range(*header.span(k))) for k in (1, 2))
+    boxes = {i: layer.get_charbox(i) for i, c in enumerate(text) if not c.isspace()}
+
+    def bounds(ids):
+        x0, y0, x1, y1 = zip(*(boxes[i] for i in ids))
+        return min(x0), min(y0), max(x1), max(y1)
+
+    mass, scale = bounds(mass_ids), bounds(scale_ids)
+    cx = (mass[0] + mass[2]) / 2
+    pitch = (scale[0] + scale[2]) / 2 - cx
+    h = mass[3] - mass[1]
+    if not (mass[2] < scale[0] and 3 * h < pitch < 9 * h and abs(mass[1] - scale[1]) < h / 3):
+        return None
+    left, bottom, right, top = page.get_bbox()
+    # The scale directly to the right must belong to the same value row.
+    columns = [[], []]
+    for i, (l, b, r, t) in boxes.items():
+        dx = ((l + r) / 2 - cx) / pitch
+        dy = (mass[1] - (b + t) / 2) / pitch
+        if -.5 < dx < 1.5 and .1 < dy < .91:
+            columns[int(dx + .5)].append(i)
+    ids, ratio_ids = columns
+    literal, ratio = ("".join(text[i] for i in group) for group in columns)
+    if not re.fullmatch(N, literal) or not re.fullmatch(r"[1-9]\d*:[1-9]\d*", ratio):
+        return None
+    for k, group in enumerate(columns):
+        # Reject split/overlapping readings, multi-line values and adjacent numbers.
+        l, b, r, t = bounds(group)
+        if (group[-1] - group[0] + 1 != len(group)
+                or abs((l + r) / 2 - (cx + k * pitch)) > .2 * pitch
+                or r - l >= pitch or t - b > .48 * pitch
+                or any(not 0 < boxes[j][0] - boxes[i][0] < .32 * pitch for i, j in zip(group, group[1:]))):
+            return None
+    value_box = bounds(ids)
+    # A decimal separator has a lower ink box, but shares the digits' baseline.
+    # A second line, even if it happens to contain only digits, is not a suffix.
+    x, y = c_double(), c_double()
+    for row in (mass_ids + scale_ids, ids + ratio_ids):
+        bases = []
+        for i in row:
+            if not api.FPDFText_GetCharOrigin(layer, i, x, y) or not isfinite(y.value):
+                return None
+            bases.append(y.value)
+        if max(bases) - min(bases) > .05 * pitch:
+            return None
+    check = mass_ids + scale_ids + ids + ratio_ids
+    if not all(left <= boxes[i][0] < boxes[i][2] <= right and bottom <= boxes[i][1] < boxes[i][3] <= top
+               and _painted(api, layer, i) for i in check):
+        return None
+    if not _visible_rows(api, page, layer, [(literal, check, False)]):
+        return None
+
+    def pdf_points(box):
+        l, b, r, t = box
+        return [round(x, 2) for x in (l - left, top - t, r - left, top - b)]
+
+    return {"literal": literal, "heading_bbox": pdf_points(mass), "bbox": pdf_points(value_box)}
+
+
+def _page_text(api, page, raw, normalize, *, title_mass_cells=None, page_number=1):
     with closing(page.get_textpage()) as layer:
         count = layer.count_chars()
         if count > _MAX_GLYPHS:
@@ -211,6 +282,15 @@ def _page_text(api, page, raw, normalize):
         uncertain = []
         for line, blocked in _visible_rows(api, page, layer, rows):
             (uncertain if blocked else lines).append(line)
+        if title_mass_cells is not None and re.search(r"Масса\s*Масштаб", raw, re.I):
+            # A legacy PDFium may not support the ink verification API. Do not
+            # discard the rest of the drawing or fall back to a bare number.
+            try:
+                cell = _title_mass_cell(api, page, layer, count)
+            except AttributeError:
+                cell = None
+            if cell:
+                title_mass_cells.append({"page": page_number, **cell})
     return "\n".join(lines), uncertain
 
 
@@ -239,7 +319,7 @@ def _legacy(pages):
             for raw in pages]
 
 
-def geometry_pages(path, pages, normalize, *, warnings=None, blocked=None):
+def geometry_pages(path, pages, normalize, *, warnings=None, blocked=None, title_mass_cells=None):
     """One evidence string per page. Never re-enable unverified values after a partial failure."""
     selected = []
     for i, raw in enumerate(pages):
@@ -266,7 +346,8 @@ def geometry_pages(path, pages, normalize, *, warnings=None, blocked=None):
             for i in selected:
                 try:
                     with closing(document[i]) as page:
-                        result[i], discarded = _page_text(pdfium.raw, page, pages[i], normalize)
+                        result[i], discarded = _page_text(pdfium.raw, page, pages[i], normalize,
+                                                          title_mass_cells=title_mass_cells, page_number=i + 1)
                         uncertain.extend((i, line) for line in discarded)
                 except _DensePage:
                     failed[i] = f"более {_MAX_GLYPHS} символов"

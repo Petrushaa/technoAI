@@ -7,9 +7,22 @@ STATUS = {"auto": "посчитано программой", "edited": "изме
 
 
 def _src(f):
-    s = f.get("source") or f.get("thread_source") or {}
-    items = tuple(dict.fromkeys(str(x) for x in (s.get("file"), s.get("section"), s.get("excerpt"), f.get("note")) if x))
-    return " · ".join(items)
+    items = []
+    for s in (f.get("source"), f.get("thread_source")):
+        if s:
+            page = f'стр. {s["page"]}' if s.get("page") else None
+            items.append(" · ".join(str(x) for x in (s.get("file"), page, s.get("section"), s.get("excerpt")) if x))
+    if f.get("note"):
+        items.append(str(f["note"]))
+    return " · ".join(dict.fromkeys(x for x in items if x))
+
+
+def _status(f):
+    if f.get("recheck") or f.get("plant_issue"):
+        return "требует повторной сверки"
+    if f.get("title_cell") and f["status"] == "auto":
+        return "На сверку"
+    return STATUS.get(f["status"], f["status"])
 
 
 def _draft(ws, pid):
@@ -70,9 +83,10 @@ def part_workbook(ws, pid, part):
                 val = next((c["label"] for c in f["options"] if c["key"] == val), val)
             selected = next((c for c in (f.get("options") or []) if isinstance(c, dict) and c.get("key") == f["value"]), {})
             notes = [f.get("reason"), f.get("thread_note"),
+                     f.get("geometry_note") if f.get("title_cell") else None,
                      "Сохранено в истории: " + f["thread_history"]["label"] if f.get("thread_history") else None,
                      *(selected.get("constraints") or [])]
-            rows.append([f["label"], val, f.get("unit") or "", ("требует повторной сверки" if f.get("recheck") or f.get("plant_issue") else STATUS.get(f["status"], f["status"])), f.get("was"),
+            rows.append([f["label"], val, f.get("unit") or "", _status(f), f.get("was"),
                          _src(f), f.get("formula") or "", " · ".join(n for n in notes if n)])
         sheets.append((f"{n} {title_}"[:31], rows))
     return xlsx(sheets)

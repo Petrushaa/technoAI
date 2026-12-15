@@ -9,8 +9,9 @@ from pydantic import BaseModel, Field, ValidationError
 from .production import DevelopmentInput, PRESETS
 from .orchestrator import develop, preset_revision
 from .recommendations import with_recommendations
-from .sources import ROOT, bundle, resolve_files, get_id, read_pdf, TECH_PDF
+from .sources import ROOT, bundle, resolve_files, get_id, read_pdf, drawing_geometry, TECH_PDF
 from .engine import RULES, analyze_drawing, stock_candidates
+from .equipment_identity import find_machine
 from .calc import AllowanceInput, TurningInput, NormInput, allowance, turning, norm, DEMO
 from .export import route_workbook
 from .turn_review import TurnEvidence, scope_times
@@ -104,7 +105,11 @@ def drafts(doc_id, d, data, route=None):
             if not rec or rec["stale"]:
                 continue
             for field, kind in (("machine_key","equipment"),("tool_key","tools")):
-                if rec.get(field) and not any(r["key"]==rec[field] for r in op[kind]):
+                if not rec.get(field):
+                    continue
+                known = (find_machine(op[kind], rec[field]) if kind == "equipment"
+                         else any(r["key"] == rec[field] for r in op[kind]))
+                if not known:
                     rec.update(stale=True, recheck_reason="Прежний ресурс не проходит текущий отбор. Перепроверьте назначение.")
     return out
 
@@ -165,7 +170,8 @@ def upload(file:UploadFile=File(...), development: str | None = Form(default=Non
     try: pages=read_pdf(b,fragments=fragments)
     except Exception: raise HTTPException(422,"Не удалось прочитать PDF")
     digest = sha256(b).hexdigest()
-    doc = {"id":digest[:20],"name":name,"pages":pages,"fragments":fragments,"uploaded":True,"sha256":digest}
+    doc = {"id":digest[:20],"name":name,"pages":pages,"fragments":fragments,"uploaded":True,"sha256":digest,
+           **drawing_geometry(b, pages)}
     data = bundle()
     if development is not None:
         try:
@@ -229,7 +235,7 @@ def save_review(doc_id:str,user:DraftInput):
             raise HTTPException(422,"Нет применимых ячеек справочника для сохранения.")
     op=next((x for x in route["operations"] if x["id"]==user.operation),None)
     if op is None: raise HTTPException(422,"Операция не найдена")
-    machine=next((x for x in op["equipment"] if x["key"]==user.machine_key),None)
+    machine=find_machine(op["equipment"], user.machine_key)
     tool=next((x for x in op["tools"] if x["key"]==user.tool_key),None)
     if (user.machine_key and not machine) or (user.tool_key and not tool):
         raise HTTPException(409,"Номенклатура или каталог изменились; обновите страницу и сверьте выбор.")

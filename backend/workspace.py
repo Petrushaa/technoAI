@@ -503,7 +503,11 @@ class Workspace:
     def state(self, pid, part):
         with self.db() as con:
             r = con.execute("SELECT content FROM ws_part WHERE project=? AND part=?", (pid, part)).fetchone()
-        return json.loads(r["content"]) if r else {"steps": {}}
+        st = json.loads(r["content"]) if r else {"steps": {}}
+        old_fields = st["steps"].get("5", {}).get("fields", {}).values()
+        if any(f.get("thread_transition") and "position_pt" not in f["thread_transition"] for f in old_fields):
+            self._split_saved_threads(pid, part, st)
+        return st
 
     def save(self, pid, part, st):
         with self.db() as con:
@@ -578,6 +582,15 @@ class Workspace:
                         keep["formula"] = None
                     keep.pop("geometry_note", None)
                     keep["source"] = prev.get("source")
+                    if f["id"] == "mass":
+                        # Recomputing cannot re-label a manual value as read from the PDF.
+                        keep.pop("title_cell", None)
+                        if prev.get("title_cell"):
+                            keep["title_cell"] = prev["title_cell"]
+                            if f.get("source_conflict"):
+                                keep["recheck"] = f.get("reason") or "Сверьте массу по оригиналу."
+                        if prev.get("source_conflict") and prev.get("value") is None:
+                            keep["source_conflict"] = True
                 if n == 1 and f["id"] == "material" and (prev.get("drawing_ocr") or f.get("drawing_ocr")):
                     keep["source"] = prev.get("source")
                     if prev.get("drawing_ocr"):
@@ -650,6 +663,9 @@ class Workspace:
     # Шаг 1 — заготовка
     def _step1(self, pid, part, d, data, facts, ptype, params, st):
         route = self.route(part)
+        selected = (params.get("variants") or {}).get(part)
+        if facts.get("mass_cell") and (route.get("mass_variant_issue") or selected not in (None, "", "00")):
+            facts = {**facts, "mass_kg": None, "mass_cell": None, "mass_review": part_geometry.MASS_VARIANT_NOTE}
         dsrc = src(d["name"], "Основная надпись" if facts.get("title_material") else "Материал в тексте чертежа",
                    facts.get("material_evidence") or facts.get("material"), facts.get("material_page"), d["id"]) if facts.get("material") else None
         caps = (data.get("curated") or {}).get(".doc")
@@ -776,12 +792,18 @@ class Workspace:
         useful = circular and (any(f["value"] is not None or f["id"] in old for f in dims.values()) or bool(local.get("shape")))
         d_mm, length_mm = (effective(dims[key]) for key in ("part_d", "part_l"))
         mass_explicit = local.get("mass") or ({"optical": True, **optical_mass} if optical_mass else None)
-        blocked_mass = "mass" in conflicts or (mass_conflict and not local.get("mass"))
+        cell = facts.get("mass_cell")
+        cell_conflict = bool(cell and (mass_conflict or (optical_mass and optical_mass["value"] != facts["mass_kg"])))
+        blocked_mass = bool("mass" in conflicts or (mass_conflict and not local.get("mass"))
+                            or facts.get("mass_review") or cell_conflict)
         mass = read_field("mass", "Масса детали", None if blocked_mass else mass_explicit, "кг", required=True)
         if blocked_mass:
             mass["source_conflict"] = True
-        if mass["value"] is None and not blocked_mass and facts.get("mass_kg") and not mass_explicit:
-            mass = field("mass", "Масса детали", facts["mass_kg"], "кг", src(d["name"], "основная надпись", None, 1, d["id"]), required=True)
+        elif cell:
+            evidence = facts["mass_review_source"]
+            source = src(d["name"], part_geometry.MASS_CELL_SECTION, evidence["evidence"], cell["page"], d["id"])
+            mass = field("mass", "Масса детали", facts["mass_kg"], "кг", source, required=True)
+            mass.update(title_cell=cell, geometry_note=part_geometry.MASS_CELL_NOTE)
         shape = read_field("mass_shape", "Форма готовой детали", local.get("shape"), "", "text")
         shape["options"] = [part_geometry.OTHER, part_geometry.SOLID]
         chosen_shape = effective(shape)
@@ -806,8 +828,8 @@ class Workspace:
             else:
                 mass["reason"] = ("На чертеже найдено несколько разных значений массы. Уточните исполнение."
                                   if blocked_mass else "Введите массу из КД или CAM/CAD. Оценка возможна только для сплошного цилиндра с известной плотностью.")
-                if not blocked_mass and facts.get("mass_review"):
-                    mass["reason"] = facts["mass_review"]
+                if facts.get("mass_review") or cell_conflict:
+                    mass["reason"] = facts.get("mass_review") or "Число в графе «Масса» расходится с распознаванием ИИ. Сверьте оригинал."
                     if evidence := facts.get("mass_review_source"):
                         mass["source"] = src(d["name"], "Основная надпись: требуется сверка массы",
                                              evidence["evidence"], evidence["page"], d["id"])
@@ -899,9 +921,9 @@ class Workspace:
         # Finished part mass is a lower bound, not a verification of blank or fixture mass.
         entry = first.get("mass")
         mass = approved("mass")
-        if entry is None:
+        if entry is None and not facts.get("mass_cell"):
             mass = num(facts.get("mass_kg"))
-        elif entry.get("status") == "auto" and not any(entry.get(k) for k in ("geometry_sig", "recheck", "provisional")):
+        elif entry and entry.get("status") == "auto" and not any(entry.get(k) for k in ("geometry_sig", "recheck", "provisional", "title_cell")):
             mass = num(entry.get("value"))
         return {"mass_kg": mass}, approved("blank_d"), approved("blank_l")
 
@@ -1064,13 +1086,59 @@ class Workspace:
         out.sort(key=lambda x: (-x["score"], x["label"]))
         return out[:limit]
 
-    def _thread_fields(self, op, d, facts, rows, st):
-        previous = st["steps"].get("5", {}).get("fields", {}).get(f'{op["id"]}:choice') or {}
-        legacy = field(f'{op["id"]}:choice', f'{op["number"]} Ранее выбранный инструмент — привязку сверить',
+    def _split_saved_threads(self, pid, part, st):
+        """Project old per-size choices onto today's groups in memory. A GET never saves them."""
+        data = self.bundle_for(pid)
+        d = next((doc for doc in data["drawings"] if doc["id"] == part), None)
+        if not d:
+            return
+        facts = drawing_facts(d)
+        split_ids = {t["legacy_id"] for t in facts["thread_transitions"] if t.get("legacy_id")}
+        step = st["steps"]["5"]
+        old = step["fields"]
+        obsolete = {fid for fid, f in old.items() if (f.get("thread_transition") or {}).get("id") in split_ids}
+        if not obsolete:
+            return
+        affected = {old[fid]["op"] for fid in obsolete}
+        replacements = {}
+        rows = self._kit_plant.all("stock")
+        for op in self.operations(pid, part, st):
+            if op["id"] in affected and operation_kind(op) == "thread":
+                replacements[op["id"]] = [f for f in self._thread_fields(op, d, facts, rows, st)
+                                          if f["id"] in obsolete or (f.get("thread_transition") or {}).get("legacy_id") in split_ids]
+        if not replacements:
+            return
+        fields = {}
+        for fid, saved in old.items():
+            if fid in obsolete and saved["op"] in replacements:
+                # Insert each new field once; never clone the old selection or confirmation.
+                for f in replacements[saved["op"]]:
+                    fields[f["id"]] = old.get(f["id"], f) if f["id"] not in obsolete else f
+                replacements[saved["op"]] = []
+            else:
+                fields[fid] = saved
+        step.update(fields=fields, order=list(fields), confirmed_at=None)
+        final = st["steps"].get("7")
+        if final and final.get("fields"):
+            for f in self._step7(pid, part, d, data, facts, part_type(d, facts), {}, st):
+                if f.get("op") in affected and f["id"].endswith(":line"):
+                    final["fields"][f["id"]] = f
+            final["confirmed_at"] = None
+
+    @staticmethod
+    def _legacy_thread_field(op, previous, rows):
+        fid = previous.get("id", f'{op["id"]}:choice')
+        split = previous.get("legacy_transition") or previous.get("thread_transition")
+        heading = previous["label"] if split else f'{op["number"]} Ранее выбранный инструмент — привязку сверить'
+        legacy = field(fid, heading,
                        previous.get("value"), kind="tool", op=op["id"], options=[], required=False, editable=False,
                        status=previous.get("status"), source=previous.get("source"),
                        reason="Выберите инструмент отдельно для каждого резьбового перехода ниже.")
         legacy.update(thread_legacy=True, provisional=True)
+        if split:
+            legacy.update(legacy_transition=split, note=previous.get("note"), was=previous.get("was"),
+                          thread_source=previous.get("thread_source"),
+                          thread_note="Прежний общий выбор до разделения выносок. Ни одной группе не назначен.")
         if previous.get("thread_history"):
             legacy["thread_history"] = previous["thread_history"]
             legacy["was"] = previous.get("was")
@@ -1079,22 +1147,43 @@ class Workspace:
             if saved:
                 legacy["legacy_label"] = saved["name"]
             legacy["recheck"] = "Старый выбор сохранён, но не распределён по переходам. Сверьте каждый переход отдельно."
+        elif split:
+            legacy.update(kind="text", reason=previous.get("reason"))
         else:
             legacy.update(kind="text", editable=False, label=f'{op["number"]} Инструмент по резьбовым переходам')
-        out = [legacy]
+        return legacy
+
+    def _thread_fields(self, op, d, facts, rows, st):
+        old = st["steps"].get("5", {}).get("fields", {})
+        out = [self._legacy_thread_field(op, old.get(f'{op["id"]}:choice') or {}, rows)]
+        split_ids = {t["legacy_id"] for t in facts["thread_transitions"] if t.get("legacy_id")}
+        for previous in old.values():
+            if previous.get("op") != op["id"] or not (previous.get("value") or previous.get("thread_history")):
+                continue
+            if previous.get("legacy_transition") or (previous.get("thread_transition") or {}).get("id") in split_ids:
+                out.append(self._legacy_thread_field(op, previous, rows))
+        # Avoid scanning every unrelated warehouse row for each of the three roles per callout.
+        eligible_rows = [row for row in rows if thread_tools.stock_type(row["name"])]
         for spec in facts["thread_transitions"]:
+            review, position = spec.get("review"), spec.get("position_pt")
+            section = "Резьбовая выноска: " + (review["source"] + " · " + review["group"] if review else "связь с рисунком требует сверки")
+            if position:
+                section += f" · x={position[0]}, y={position[1]} пт от верхнего левого угла"
+            note = (review["description"] + " " if review else "Связь выноски с рисунком и группами поверхностей требует сверки. ")
+            if spec.get("bolt_circle_mm"):
+                note += "Ø окружности центров — не диаметр сверления. "
+            if spec["count_per_callout"]:
+                note += f'Число отверстий у одной выноски: {spec["count_per_callout"]}. '
+            if spec["pitch"] is None:
+                note += "Шаг не указан; не подставлен автоматически."
             for role, label in (("cut", "Обработка"), ("go", "Контроль ПР"), ("no_go", "Контроль НЕ")):
-                cands = thread_tools.candidates(spec, rows, role)
+                cands = thread_tools.candidates(spec, eligible_rows, role)
                 f = field(f'{op["id"]}:thread-{spec["id"]}-{role}:choice',
                           f'{op["number"]} {spec["label"]} · {label}', None, kind="tool", op=op["id"],
                           required=True, options=cands,
                           reason="Выберите после сверки ограничений." if cands else "Подходящий кандидат в срезе склада не найден; подстановка не выполнена.")
-                f.update(thread_transition=spec, thread_role=role,
-                         thread_note="Связь выноски с рисунком и группами поверхностей требует сверки. Повтор текста PDF не определяет число групп отверстий. "
-                                     + ("Число отверстий у одной выноски: " + str(spec["count_per_callout"]) + ". " if spec["count_per_callout"] else "")
-                                     + ("Шаг не указан; не подставлен автоматически. " if spec["pitch"] is None else ""),
-                         thread_source=src(d["name"], "Резьбовая выноска: связь с рисунком требует сверки",
-                                           "; ".join(spec["evidence"]), spec["page"], d["id"]))
+                f.update(thread_transition=spec, thread_role=role, thread_note=note.strip(),
+                         thread_source=src(d["name"], section, "; ".join(spec["evidence"]), spec["page"], d["id"]))
                 out.append(f)
         return out
 
@@ -1420,8 +1509,14 @@ class Workspace:
         if f["value"] != value or manual_rpm or (note is not None and f.get("note") != note):
             f["was"] = f["value"] if f.get("was") is None else f["was"]
             f["value"] = value if value not in ("",) else None
+            cleared_cell = f.get("title_cell") and f["value"] is None
+            if f.get("title_cell") and f["value"] != f.get("auto_value"):
+                f.pop("title_cell")
+                f["source"] = None
             cleared_reading = f["value"] is None and f.get("drawing_ocr")
             f["status"] = "edited" if f["value"] is not None else "skipped" if cleared_reading else "empty"
+            if cleared_cell:
+                f.update(status="skipped", source_conflict=True, reason="Масса из основной надписи отклонена. Введите значение по чертежу.")
             if cleared_reading:
                 f["reason"] = "Распознанный размер отклонён технологом."
             f["note"] = note
@@ -1552,6 +1647,7 @@ class Workspace:
             issue = self.thread_choice_issue(f, item, facts, "thread")
             if issue:
                 raise ValueError(issue)
+            f["source"] = item.get("source")
         if f["kind"] == "machine":
             _, _, facts, ptype = self.part_info(pid, part)
             known, blank_d, blank_l = self.machine_inputs(st, facts)
@@ -1567,7 +1663,13 @@ class Workspace:
         if f["value"] != p["key"]:
             f["was"] = f["value"]
             f["value"] = p["key"]
-        f["status"] = "confirmed"
+        # Taking a conditional candidate is a selection, not approval of the transition.
+        if n == 5 and f.get("thread_transition"):
+            f.update(status="edited", reason=None)
+            f.pop("recheck", None)
+            st["steps"]["5"].update(confirmed_at=None, updated_at=now())
+        else:
+            f["status"] = "confirmed"
         self.save(pid, part, st)
         for m in (7,):
             if str(m) in st["steps"]:
@@ -1916,7 +2018,7 @@ class Workspace:
                                 and o.get("key") == f["value"]), f["value"]),
                  "unit": f["unit"]}
                 for f in st["steps"].get(str(step), {}).get("fields", {}).values()
-                if f["value"] not in (None, "")
+                if f["value"] not in (None, "") and not f.get("thread_legacy")
             ][:180]
         data = packet["data"]
         data.update(eligible=[f["id"] for f in view["fields"] if ai_draft.eligible(n, f)],
@@ -2017,16 +2119,21 @@ class Workspace:
         task = {
             3: "Для каждой операции выбери один станок из списка candidates и объясни выбор (точность, габарит, "
                "загрузка, мелкосерийное производство). Отвечай только ключами из candidates.",
-            5: "Для каждой операции выбери один инструмент из списка candidates и объясни выбор. "
-               "Отвечай только ключами из candidates.",
+            5: "Рассмотри каждое поле отдельно. Для резьб не объединяй группы, обработку и контроль ПР/НЕ. "
+               "Копируй точный operation этого поля и ключ только из его candidates. Объясни ограничения. "
+               "При нехватке данных не предлагай замену.",
         }.get(n, "Проверь шаг и верни замечания. Не придумывай нормативные числа.")
         data = []
         for f in view["fields"]:
-            if f.get("context_only"):
+            if f.get("context_only") or f.get("thread_legacy"):
                 continue
             item = {"id": f["id"], "operation": f.get("op"), "label": f["label"], "value": f["value"], "unit": f["unit"]}
+            if n == 5 and f.get("thread_transition"):
+                # apply_agent addresses choices by operation + ':choice', not the parent operation.
+                item.update(operation=f["id"].removesuffix(":choice"), thread_role=f["thread_role"], note=f["thread_note"])
             if f["kind"] in ("machine", "tool"):
                 item["candidates"] = [{"key": c["key"], "label": c["label"],
+                                       **({"constraints": c["constraints"]} if c.get("constraints") else {}),
                                        **({"envelope": c.get("envelope"), "cnc": c.get("cnc"), "quantity": c.get("quantity")}
                                           if f["kind"] == "machine" else {"quantity": c.get("quantity")})}
                                       for c in (f.get("options") or [])]

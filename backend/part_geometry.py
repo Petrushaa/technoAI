@@ -115,8 +115,15 @@ def title_materials(drawing):
     return found, headings
 
 
+MASS_CELL_SECTION = "Основная надпись · графа «Масса»"
+MASS_CELL_NOTE = ("Единица в ячейке не напечатана. В форме используются кг. "
+                  "Это масса готовой детали, не заготовки.")
+MASS_VARIANT_NOTE = ("Масса в основной надписи может относиться к другому исполнению. "
+                     "Сверьте исполнение и введите массу выбранной детали по оригиналу.")
+
+
 def printed_facts(drawing):
-    """Only labelled mass with units and an unambiguous material reach automatic selection."""
+    """Keep title-cell readings separate from explicit quantities with printed units."""
     pages = drawing.get("geometry_pages", drawing["pages"])
     materials = {}
     mass_lines = []
@@ -135,14 +142,29 @@ def printed_facts(drawing):
     value, page, evidence = (next(iter(materials.values())) if len(materials) == 1 and not material_conflict
                              else (None, None, None))
     # Reuse the same unit conversion, numeric bounds and conflict checks as step 1.
-    quantities, _, _ = scan(mass_lines, blocked=blocked)
+    quantities, conflicts, _ = scan(mass_lines, blocked=blocked)
+    mass = quantities.get("mass", {}).get("value")
+    cell, review = None, None
+    mass_source = headings[0] if len(headings) == 1 else None
+    if headings:
+        cells = drawing.get("title_mass_cells", [])
+        if mass_source and len(cells) == 1 and cells[0]["page"] == mass_source["page"]:
+            raw = cells[0]["literal"]
+            reading = _num(raw) if re.fullmatch(N, raw) else None
+            if reading and "mass" not in conflicts and mass in (None, reading):
+                mass, cell = reading, cells[0]
+                mass_source = {"page": cell["page"], "evidence": f"Масса: «{raw}»"}
+            elif reading and mass is not None and mass != reading:
+                conflicts.add("mass")
+        if not cell:
+            mass = None
+            review = ("Значения массы в источниках расходятся. Сверьте исполнение и единицы по оригиналу."
+                      if "mass" in conflicts else
+                      "Не удалось однозначно связать число с графой «Масса» и выбранным исполнением. "
+                      "Сверьте массу детали по оригиналу; это не масса заготовки.")
     return {"material": value, "material_page": page, "material_evidence": evidence,
             "material_conflict": material_conflict, "title_material": bool(title),
-            "mass_kg": quantities.get("mass", {}).get("value"),
-            "mass_review": ("В основной надписи найдена графа «Масса», но текстовый слой не связывает "
-                            "число с этой графой и выбранным исполнением однозначно. Сверьте массу детали "
-                            "по оригиналу; это не масса заготовки." if headings else None),
-            "mass_review_source": headings[0] if len(headings) == 1 else None}
+            "mass_kg": mass, "mass_cell": cell, "mass_review": review, "mass_review_source": mass_source}
 
 
 def ocr_material(vision):

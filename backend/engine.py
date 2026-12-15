@@ -2,7 +2,8 @@ import json,re
 from hashlib import sha256
 from pathlib import Path
 from .sources import compact
-from .part_geometry import printed_facts
+from .part_geometry import MASS_CELL_NOTE, MASS_CELL_SECTION, MASS_VARIANT_NOTE, printed_facts
+from .equipment_identity import group_machines
 
 RULES=json.loads(Path(__file__).with_name("rules.json").read_text(encoding="utf-8"))
 STAGES={r["key"]:r for r in RULES["stages"]}
@@ -83,7 +84,7 @@ def drawing_facts(d, data, *, material_answer=None, variant_answer=None):
     else: notes=[]
     if not text_layer: notes.append("В PDF не удалось получить текст для распознавания.")
     if not material: notes.append("Материал не распознан надёжно. Проверьте основную надпись.")
-    if printed.get("mass_review") and not printed.get("mass_kg") and printed["title_material"]:
+    if printed.get("mass_review"):
         notes.append(printed["mass_review"])
     if options and not purpose:
         notes.append("На чертеже несколько исполнений: "+", ".join(options)+". До выбора исполнения варианты маршрута не утверждаются.")
@@ -116,16 +117,22 @@ def drawing_facts(d, data, *, material_answer=None, variant_answer=None):
     outer=ev(r"Ø\s*\d{1,3}(?:[.,]\d+)?\s*k\s*[5-9]\b","Наружная цилиндрическая посадка (пример)",
              caution="Это размер готовой поверхности, не режущий диаметр заготовки.")
     if outer and drawing_type=="shaft" and not unresolved_view: facts.append(outer)
-    if drawing_type=="casting":
-        s=ev(r"7293-85(?P<m>\d{1,3},\d{1,3})","Масса готовой детали")
-        if s:
-            s["value"]=re.search(r"7293-85(\d{1,3},\d{1,3})",s["value"])[1]+" кг"
-            s["review"]="Не использовать вместо массы необработанной отливки."
-            facts.append(s)
+    # A title block describes the base part, never every alternative in its table.
+    mass_variant_issue = False
+    if cell := printed.get("mass_cell"):
+        evidence = printed["mass_review_source"]
+        mass_variant_issue = bool((options and not purpose) or
+                                  (purpose and (purpose["variant"] != "00" or purpose["figure"] != "1")))
+        if mass_variant_issue:
+            notes.append(f'{evidence["evidence"]}. {MASS_VARIANT_NOTE}')
+        else:
+            facts.append({"label": "Масса готовой детали", "value": cell["literal"],
+                          "review": MASS_CELL_NOTE, "status": "auto", "title_cell": cell,
+                          "source": reference(d["name"], cell["page"], evidence["evidence"], d["id"], MASS_CELL_SECTION)})
     return {"facts":facts,"issues":notes,"variant":purpose,"options":options,"type":drawing_type,
             "elements":[x for x in (spline,thread,pocket,outer) if x and x in facts],
             "requirements":[x for x in (casting,heat) if x],
-            "material":material,"name":name,"casting":casting,"heat":heat,
+            "material":material,"name":name,"casting":casting,"heat":heat,"mass_variant_issue":mass_variant_issue,
             "thread":None if unresolved_view and variant_answer and purpose else thread,
             "spline":spline,"pocket":None if unresolved_view and variant_answer and purpose else pocket,
             "outer":outer if outer in facts else None,
@@ -167,8 +174,8 @@ def preliminary_route(features):
 
 def equipment_for(stage, features, data):
     if "profile_equipment" in data:
-        return [r for r in data["profile_equipment"] if stage in r["stages"]
-                and r["key"] not in data.get("excluded_equipment", ())][:5]
+        rows = (r for r in data["profile_equipment"] if stage in r["stages"])
+        return group_machines(rows, data.get("excluded_equipment", ()))[:5]
     pattern=STAGES[stage]["machine"]
     if stage=="blank":
         pattern={"rolled":"отрезн|ленточнопильн","forging":"ковочн"}.get(features.get("blank_method"))
@@ -242,7 +249,14 @@ def analyze_drawing(d, data):
             "has_text":features["has_text"],
             "drawing_fields":{"name":name,"designation":None,"material":features["material"]},
             "facts":facts,"issues":notes,"blank":blank,"operations":stages,"variant":purpose,
+            "mass_variant_issue":features["mass_variant_issue"],
             "stock_date":data["stock"]["date"],"draft_only":True}
+
+def machine_row(line):
+    s = line["line"]
+    return {**reference(line["file"], line["page"], s, line["id"]),
+            "key": stable_key(line["id"], line["page"], s), "availability": "unknown"}
+
 
 def machine_candidates(data, pattern):
     rows=[]
@@ -251,11 +265,9 @@ def machine_candidates(data, pattern):
         if not re.search(pattern,s,re.I): continue
         if not re.search(r"[0-9]",s): continue
         if "ким global" not in s.lower() and not re.search(r"(?:[a-zа-я][0-9]{2,}|[0-9][a-zа-я][0-9]|[0-9]{3,}[a-zа-я]|[0-9]{4,}(?:\s|$))",s,re.I): continue
-        if any(s==r["excerpt"] for r in rows): continue
-        key=stable_key(line["id"],line["page"],s)
-        if key not in data.get("excluded_equipment", ()):
-            rows.append({**reference(line["file"],line["page"],s,line["id"]), "key":key})
-    return rows[:5]
+        if re.search(r"\bгруппа станков\b", s, re.I): continue
+        rows.append(machine_row(line))
+    return group_machines(rows, data.get("excluded_equipment", ()))[:5]
 
 def stock_candidates(data, pattern,n=20,cut=False,stage=None):
     if not pattern: return []

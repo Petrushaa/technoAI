@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 from pydantic import Field, JsonValue, model_validator
 
 from .engine import STAGES, reference, stable_key
+from .equipment_identity import machine_sources
 from .production import Answers, PRESETS, PRESET_ID
 
 Name = Annotated[str, Field(min_length=1, max_length=240)]
@@ -114,10 +115,14 @@ def export_profile(profile, bundle):
                 for row in candidates:
                     name = row.get("name", row.get("excerpt"))[:240]
                     source = row.get("source", row)
+                    location = " · ".join(str(x) for x in
+                                          (source.get("file"), source.get("page"), source.get("section")) if x)
+                    if row.get("source_rows"):
+                        location = "; ".join(f"{r['file']} · стр. {r['page']}: {r['excerpt']}"
+                                             for r in machine_sources(row))
                     item = resources.setdefault(name.casefold(), {
-                        "name": name, "source": " · ".join(str(x) for x in
-                            (source.get("file"), source.get("page"), source.get("section")) if x)[:240],
-                        "quantity": max(0, row["quantity"]) if "quantity" in row else None, "stages": []})
+                        "name": name, "source": location[:240],
+                        "quantity": max(0, row["quantity"]) if row.get("quantity") is not None else None, "stages": []})
                     if stage not in item["stages"]:
                         item["stages"].append(stage)
             result[field] = list(resources.values())

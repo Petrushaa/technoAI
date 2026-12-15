@@ -3,9 +3,12 @@ from decimal import Decimal
 from hashlib import sha256
 import re
 
-SIZE = r"[MМmм]\s*(?P<diameter>\d{1,3})(?:\s*[xхХ×X]\s*(?P<pitch>\d{1,2}(?:[.,]\d{1,6})?))?"
-CALLOUT = re.compile(r"(?:(?P<count>\d+)\s*отв\.?\s*)?" + SIZE + r"\s*[-–—]\s*(?P<tolerance>\d{1,2}[HНhgG])")
-STOCK_SIZE = re.compile(r"(?<!\w)" + SIZE + r"(?![\w.,×]|\s*[xхХ×X]\s*\d)")
+from .thread_review import annotation
+
+SIZE = r"[MМmм]\s*(?P<diameter>\d{1,3})(?:\s*%s\s*(?P<pitch>\d{1,2}(?:[.,]\d{1,6})?))?"
+CALLOUT = re.compile(r"(?:(?P<count>\d+)\s*отв\.?\s*)?" + SIZE % "[xхХ×X]" + r"\s*[-–—]\s*(?P<tolerance>\d{1,2}[HНhgG])")
+# Stock uses both M12*1 and M12х1; a comma in "М5, шт" is not a decimal separator.
+STOCK_SIZE = re.compile(r"(?<!\w)" + SIZE % "[xхХ×X*]" + r"(?![\w×*]|[.,]\d|\s*[xхХ×X*]\s*\d)")
 TOLERANCE = re.compile(r"\s*[-–]?\s*(\d{1,2}[HНhнgG])(?!\w)")
 OTHER_STANDARD = re.compile(r"\b(?:NPT\w*|BSP\w*|UNC|UNF|UNEF|G|Rc|Rp)\b", re.I)
 LEFT = re.compile(r"\b(?:LH|лев\w*)\b", re.I)
@@ -15,34 +18,70 @@ def decimal(raw):
     return str(Decimal(raw.replace(",", ".")).normalize()) if raw else None
 
 
+def text_origin(cm, tm, crop):
+    """Translation of text matrix × current matrix, in unrotated top-left PDF points."""
+    x = tm[4] * cm[0] + tm[5] * cm[2] + cm[4] - float(crop.left)
+    y = float(crop.top) - (tm[4] * cm[1] + tm[5] * cm[3] + cm[5])
+    # pypdf can report the reset matrix at a page corner for an unresolved run.
+    if 0 < x < float(crop.width) and 0 < y < float(crop.height):
+        return (round(x, 2), round(y, 2))
+    return None
+
+
+def _key(identity):
+    return sha256(repr(identity).encode()).hexdigest()[:12]
+
+
 def callouts(drawing):
-    """Keep exact literals and pages. Repeated PDF objects do not prove hole groups or views."""
-    found = {}
+    """Deduplicate overprinted text at one position, not every literal on the page."""
+    groups = {}
     pages = drawing.get("fragments") or [p.splitlines() for p in drawing["pages"]]
+    points = drawing.get("thread_positions") or []
     for page, tokens in enumerate(pages, 1):
-        for token in tokens:
+        locations = points[page - 1] if page <= len(points) else {}
+        for index, token in enumerate(tokens):
             literal = " ".join(token.split()).strip()
             m = CALLOUT.fullmatch(literal)
             if not m or int(m["diameter"]) <= 0:
                 continue
             tol = m["tolerance"].replace("Н", "H")
-            side = "internal" if tol.endswith(("H", "G")) else "external"
             identity = (int(m["diameter"]), decimal(m["pitch"]), tol, page)
-            if identity in found:
-                if literal not in found[identity]["evidence"]:
-                    found[identity]["evidence"].append(literal)
-                if found[identity]["count_per_callout"] != (int(m["count"]) if m["count"] else None):
-                    found[identity]["count_per_callout"] = None
-                continue
-            spec = {"standard": "metric", "standard_number": None, "diameter": identity[0], "pitch": identity[1],
-                    "tolerance": tol, "side": side, "hand": "unspecified", "hole_type": None,
-                    "page": page, "evidence": [literal], "count_per_callout": int(m["count"]) if m["count"] else None,
-                    "view_verified": False}
-            spec["id"] = sha256(repr(identity).encode()).hexdigest()[:12]
-            spec["label"] = (f'M{spec["diameter"]}' + ("×" + spec["pitch"].replace(".", ",") if spec["pitch"] else "")
-                             + "-" + tol + (" · внутренняя" if side == "internal" else " · наружная"))
-            found[identity] = spec
-    return list(found.values())
+            point = locations.get(str(index))
+            position = tuple(point) if point else None
+            occurrences = groups.setdefault(identity, {}).setdefault(position, [])
+            occurrences.append((literal, int(m["count"]) if m["count"] else None))
+    found = []
+    for identity, positions in groups.items():
+        diameter, pitch, tolerance, page = identity
+        designation = f"M{diameter}" + ("×" + pitch.replace(".", ",") if pitch else "") + "-" + tolerance
+        side = "internal" if tolerance.endswith(("H", "G")) else "external"
+        for position, copies in sorted(positions.items(), key=lambda pair: pair[0] or ()):
+            counts = {count for _, count in copies}
+            count = counts.pop() if len(counts) == 1 else None
+            review = annotation(drawing.get("sha256"), page, position, designation, count)
+            spec = {"standard": "metric", "standard_number": None, "diameter": diameter, "pitch": pitch,
+                    "tolerance": tolerance, "side": side, "hand": "unspecified", "hole_type": None,
+                    "page": page, "evidence": sorted({text for text, _ in copies}), "count_per_callout": count,
+                    "position_pt": position, "text_copies": len(copies), "view_verified": bool(review)}
+            # Keep the existing field IDs for unambiguous single locations (e.g. M12, M48).
+            spec["id"] = _key(identity)
+            label = designation + (" · внутренняя" if side == "internal" else " · наружная")
+            if count:
+                label += f" · {count} отв."
+            if len(positions) > 1:
+                spec["legacy_id"] = spec["id"]
+                spec["id"] = _key((*identity, position))
+                if not review:
+                    label += f" · лист {page}, " + (f"x={position[0]}, y={position[1]} пт" if position else "позиция не определена")
+            if review:
+                spec.update(review=review, hole_type=review["hole_type"], bolt_circle_mm=review.get("bolt_circle_mm"))
+                if spec["bolt_circle_mm"]:
+                    label += " · окружность Ø" + str(spec["bolt_circle_mm"]).replace(".", ",")
+                if spec["hole_type"]:
+                    label += " · " + ("сквозные" if spec["hole_type"] == "through" else "глухие" if count else "глухое отверстие")
+            spec["label"] = label
+            found.append(spec)
+    return found
 
 
 def stock_type(name):
@@ -106,13 +145,23 @@ def candidates(spec, rows, role="cut", limit=24):
                 if "покрыти" in name.casefold():
                     constraints.append("Калибр под покрытие: условия контроля детали нужно установить отдельно.")
         if role == "cut" and spec["side"] == "internal":
-            constraints.append("Только сквозное отверстие; тип и глубина отверстия не подтверждены." if re.search(r"скв", name, re.I)
-                               else "Проверьте тип отверстия, рабочую глубину и исполнение метчика.")
-            if re.search(r"глух", name, re.I):
-                constraints.append("Исполнение для глухого отверстия: сопоставьте с разрезом.")
+            through = bool(re.search(r"\bскв", name, re.I))
+            blind = bool(re.search(r"\b(?:глух|гл\b)", name, re.I))
+            if spec.get("hole_type") == "blind" and ((through and not blind) or re.search(r"\bгаеч", name, re.I)):
+                continue
+            if blind and not through and spec.get("hole_type") == "through":
+                continue
+            if through and not blind:
+                constraints.append("Только сквозное отверстие; сверьте рабочую глубину и выход инструмента.")
+            elif blind and not through:
+                constraints.append("Маркировка «гл.» или «глух.»: сверьте исполнение для глухого отверстия с паспортом.")
+            else:
+                constraints.append("Проверьте тип отверстия, рабочую глубину и исполнение метчика.")
             if re.search(r"бесструж|раскат", name, re.I):
                 constraints.append("Бесстружечное формирование: не замена режущему метчику без отдельного решения.")
-        constraints.append("Привязку выноски к рисунку и группам поверхностей сверить; направление резьбы не подтверждено.")
+        if not spec.get("view_verified"):
+            constraints.append("Привязку выноски к рисунку и группам поверхностей сверить.")
+        constraints.append("Направление резьбы не подтверждено.")
         constraints.append("Обозначение метрическое; номер стандарта и паспорт инструмента отдельно не установлены.")
         date = (row.get("source") or {}).get("date")
         constraints.append("Исторический срез склада" + (" на " + date if date else " (дата не установлена)") + "; фактическое наличие не подтверждено.")

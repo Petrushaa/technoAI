@@ -2,6 +2,7 @@ from io import BytesIO
 from math import isfinite
 from xml.sax.saxutils import escape
 from zipfile import ZipFile, ZIP_DEFLATED
+from .equipment_identity import machine_sources
 
 S="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 R="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -38,6 +39,8 @@ def xlsx(sheets):
 
 def cursor(src):
     if not src: return ""
+    if src.get("source_rows"):
+        return "\n".join([*(cursor(row) for row in machine_sources(src)), src["identity_note"]])
     return " • ".join(str(x) for x in (src["file"],f'стр. {src["page"]}' if src.get("page") else None,src.get("section"),src.get("excerpt")) if x)
 
 def turning_evidence_rows(op, review, calc):

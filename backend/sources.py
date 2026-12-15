@@ -8,6 +8,7 @@ from xml.etree import ElementTree as ET
 from pypdf import PdfReader
 
 from .vector_pdf import geometry_pages
+from . import thread_tools
 
 ROOT=Path(__file__).resolve().parents[1]
 FOLDER=Path(os.environ.get("TECHNOAI_INPUT_DIR",str(ROOT/"Приложение к заданию")))
@@ -44,7 +45,7 @@ def docx_text(p):
     return ["".join(t.text or "" for t in node.findall(".//w:t",ns)).strip()
             for node in root.findall(".//w:p",ns)]
 
-def read_pdf(path_or_bytes, layout=False, fragments=None):
+def read_pdf(path_or_bytes, layout=False, fragments=None, thread_positions=None):
     pdf=PdfReader(BytesIO(path_or_bytes) if isinstance(path_or_bytes,bytes) else path_or_bytes,strict=False)
     if pdf.is_encrypted:
         raise ValueError("Зашифрованный PDF")
@@ -56,13 +57,29 @@ def read_pdf(path_or_bytes, layout=False, fragments=None):
             raw=p.extract_text(extraction_mode="layout" if layout else "plain")
         else:
             tokens=[]
-            def visitor(txt,*_):
+            positions={}
+            def visitor(txt,cm,tm,*_):
                 t=compact(txt)
-                if t: tokens.append(t)
+                if not t:
+                    return
+                if thread_positions is not None and thread_tools.CALLOUT.fullmatch(t):
+                    point=thread_tools.text_origin(cm,tm,p.cropbox)
+                    if point is not None:
+                        positions[str(len(tokens))]=point
+                tokens.append(t)
             raw=p.extract_text(visitor_text=visitor)
             fragments.append(tokens)
+            if thread_positions is not None:
+                thread_positions.append(positions)
         result.append(normalize(raw or ""))
     return result
+
+def drawing_geometry(pdf, pages, *, warnings=None):
+    """Keep title-cell coordinates separate from PDF text and labelled prose."""
+    blocked, cells = set(), []
+    checked = geometry_pages(pdf, pages, normalize, warnings=warnings, blocked=blocked, title_mass_cells=cells)
+    return {"geometry_pages": checked, "geometry_hold": sorted(blocked), "title_mass_cells": cells}
+
 
 def file_digest(p):
     digest=sha256()
@@ -169,7 +186,8 @@ def load_snapshot(records):
             elif ext==".pdf":
                 if size>TECH_PDF: raise ValueError("PDF превышает локальный лимит")
                 fragments=[]
-                head=read_pdf(str(p),fragments=fragments)
+                thread_positions=[]
+                head=read_pdf(str(p),fragments=fragments,thread_positions=thread_positions)
                 if is_equipment_catalog(p.name, head):
                     info["role"]="Каталог оборудования"
                     pages=read_pdf(str(p),layout=True)
@@ -180,10 +198,9 @@ def load_snapshot(records):
                                 equipment.append({"file":p.name,"id":info["id"],"page":i,"line":ln})
                 else:
                     info["role"]="Чертёж"
-                    blocked = set()
-                    checked = geometry_pages(p, head, normalize, warnings=warnings, blocked=blocked)
                     drawings.append({"id":info["id"],"name":p.name,"pages":head,"fragments":fragments,
-                                     "geometry_pages":checked,"geometry_hold":sorted(blocked),"sha256":digest})
+                                     "thread_positions":thread_positions,
+                                     **drawing_geometry(p, head, warnings=warnings),"sha256":digest})
             elif ext==".xlsx":
                 date, rows=xlsx_stock(p)
                 stock={"file":p.name,"date":date,"rows":rows}

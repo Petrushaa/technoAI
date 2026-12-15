@@ -1,6 +1,7 @@
 // Start from the isolated launcher: node Launch-TechnoAI.mjs --browser-test.
 import {spawn} from "node:child_process";
 import assert from "node:assert/strict";
+import {inflateRawSync} from "node:zlib";
 import {mkdtemp,readFile,rm,mkdir,writeFile} from "node:fs/promises";
 import {existsSync,realpathSync} from "node:fs";
 import {basename,join,resolve,sep} from "node:path";
@@ -49,6 +50,7 @@ try{
   ws=new WebSocket(url); const slots=new Map(), browserExceptions=[];let seq=0, confirmLeave=false, dialogs=0;
   let holdProjectList=mode==="demo", heldProjectList=null, rejectUpload=false, uploadRequests=0, rejectFiles=false, mockedFiles=null;
   let externalStepRequests=0, stepReadFault="", heldStepReads=[];
+  let faultCatalog="", heldCatalog=null;
   const testResponse=(requestId,responseCode,json)=>call("Fetch.fulfillRequest",{requestId,responseCode,
     responseHeaders:[{name:"Content-Type",value:"application/json"}],body:Buffer.from(JSON.stringify(json)).toString("base64")});
   const testFailure=(requestId,detail)=>testResponse(requestId,503,{detail});
@@ -63,6 +65,11 @@ try{
       if(allowed && request.method==="GET" && url.pathname.includes("/parts/") && url.pathname.endsWith("/steps/3")){
         if(stepReadFault==="fail"){stepReadFault="";void testFailure(requestId,"Проверка чтения этапа.").catch(()=>{});return;}
         if(stepReadFault==="hold"){heldStepReads.push(requestId);return;}
+      }
+      if(allowed && request.method==="GET" && url.pathname==="/backend/plant/stock" && faultCatalog){
+        const fault=faultCatalog;faultCatalog="";
+        if(fault==="hold"){heldCatalog=requestId;return;}
+        void testFailure(requestId,"Проверка чтения каталога.").catch(()=>{});return;
       }
       if(allowed && url.pathname==="/backend/ws/projects" && request.method==="GET" && holdProjectList){
         holdProjectList=false;heldProjectList=requestId;return;
@@ -106,6 +113,43 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
   const typeInto=(selector,value)=>runJS("((s,v)=>{const el=document.querySelector(s);if(!el)return false;el.focus();Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,v);el.dispatchEvent(new Event('input',{bubbles:true}));return true;})("+JSON.stringify(selector)+","+JSON.stringify(value)+")");
   const openStage=n=>runJS("(()=>{const picker=document.querySelector('.stage-picker');if(!picker)return false;if(!picker.open)picker.querySelector('summary').click();const button=picker.querySelector('[data-stage=\""+n+"\"]');if(!button)return false;button.click();return true})()");
   const currentStage=n=>runJS("document.querySelector('.stage-picker [aria-current=step]')?.dataset.stage==='"+n+"'");
+  const workspaceFits=()=>runJS("(()=>{const v=document.querySelector('.view');return v.scrollWidth<=v.clientWidth+1})()");
+  async function checkCatalog(width,height,tag){
+    await checkLayout(width,height,tag);
+    assert.ok(await workspaceFits(),"Only the table may scroll horizontally at "+width+" in "+tag);
+    assert.ok(await runJS("(()=>{const el=document.querySelector('.catalog-table');return el?.getAttribute('role')==='region'&&el.tabIndex===0})()"));
+    if(width<=390){
+      assert.ok(await runJS("(()=>{const el=document.querySelector('.catalog-table');el.focus();el.scrollLeft=100;return document.activeElement===el&&el.scrollLeft>0&&getComputedStyle(el).overflowX==='auto'})()"),"The table has a usable keyboard-focusable scroll area");
+    }
+  }
+  async function checkRelease(){
+    await clickText(".side .nav .lbl","Сводная Тшт и Тпз");
+    await eventually(()=>runJS("document.querySelector('.release-status .st')?.textContent==='Черновик'"));
+    assert.equal(await visible("Документы требуют проверки технологом."),true);
+    const links=await runJS("[...document.querySelectorAll('.work-release a[download]')].map(a=>a.href)");
+    assert.ok(links.length>=2);
+    assert.ok(new URL(links[0]).pathname.endsWith("/export/summary.xlsx"));
+    assert.ok(new URL(links[1]).pathname.endsWith("/export.xlsx"));
+    for(const url of links.slice(0,2)){
+      const response=await fetch(url,{signal:AbortSignal.timeout(6000)});
+      assert.ok(response.ok);
+      const bytes=Buffer.from(await response.arrayBuffer());
+      assert.equal(bytes.subarray(0,2).toString(),"PK");
+      let sheet=null;
+      for(let pos=0;pos+30<=bytes.length&&bytes.readUInt32LE(pos)===0x04034b50;){
+        const size=bytes.readUInt32LE(pos+18), nameLen=bytes.readUInt16LE(pos+26), extra=bytes.readUInt16LE(pos+28);
+        const name=bytes.subarray(pos+30,pos+30+nameLen).toString();
+        const data=pos+30+nameLen+extra;
+        if(name==="xl/worksheets/sheet1.xml"){sheet=inflateRawSync(bytes.subarray(data,data+size)).toString();break;}
+        pos=data+size;
+      }
+      assert.match(sheet??"",/ЧЕРНОВИК, требует проверки технологом/,"UI readiness matches actual XLSX status");
+    }
+    await checkLayout(320,800,"release-phone");
+    assert.ok(await workspaceFits());
+    await viewport(1440,900);
+    await eventually(()=>runJS("innerWidth===1440"));
+  }
   await call("Page.navigate",{url:appUrl});
   await checkLayout(1440,900,"start");
   if(mode==="demo"){
@@ -372,10 +416,7 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
     await eventually(()=>runJS("!document.querySelector('#batch-error')&&document.querySelector('#batch').value==='17'"));
     console.log("PROJECT_DATA_OK: grouped questions, exact field, invalid batch blocks navigation, corrected batch saves");
 
-    const xlsx=await fetch(appUrl+"backend/ws/projects/"+encodeURIComponent(projects[0].id)+"/export/summary.xlsx",
-      {signal:AbortSignal.timeout(6000)});
-    assert.ok(xlsx.ok,"Project XLSX response "+xlsx.status);
-    assert.equal(Buffer.from(await xlsx.arrayBuffer()).subarray(0,2).toString(),"PK");
+    await checkRelease();
     await call("Page.reload");
     await eventually(()=>visible("Пересчитать черновики"));
     await eventually(()=>runJS("!!document.querySelector('.partnav .lbl')"));
@@ -397,14 +438,25 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
     assert.ok(await clickText(".stage-vision-consent button","Отмена"));
     await eventually(()=>runJS("!document.querySelector('.stage-vision-consent')&&document.activeElement?.textContent.trim()==='Распознать чертёж ИИ'"));
     assert.equal(externalStepRequests,0,"Opening and cancelling consent must not send PDF or data to AI");
-    assert.ok(await clickText(".stage-context button","Открыть чертёж"));
+    const drawingReturnTop=await runJS("(()=>{const v=document.querySelector('.view');const b=document.querySelector('[data-pdf-return=stage-drawing]');b.focus();v.scrollTop=140;const y=v.scrollTop;b.click();return y})()");
+    assert.ok(drawingReturnTop>0);
     await eventually(()=>runJS("document.querySelector('.pdf iframe')?.getAttribute('src').endsWith('#page=1')"));
+    assert.equal(await runJS("document.querySelector('.pdf-toolbar .pdf-open').getAttribute('href')===document.querySelector('.pdf iframe').getAttribute('src')&&document.querySelector('.pdf-title span').textContent==='Лист 1'"),true);
+    await checkLayout(320,800,"pdf-phone");
+    assert.ok(await workspaceFits());
+    assert.ok(await runJS("document.querySelector('.pdf iframe').getBoundingClientRect().height>=220&&document.querySelector('.pdf-back').getBoundingClientRect().height>=44"),"The drawing takes priority over the header on a phone");
     const pdfSource=await runJS("document.querySelector('.pdf iframe').getAttribute('src')");
     const range=await fetch(appOrigin+pdfSource,{headers:{Range:"bytes=0-31"},signal:AbortSignal.timeout(6000)});
     assert.equal(range.status,206);
     assert.equal(Buffer.from(await range.arrayBuffer()).subarray(0,4).toString(),"%PDF");
+    await viewport(390,800);
+    await eventually(()=>runJS("innerWidth===390"));
     assert.ok(await clickText(".pdf button","Вернуться"));
     await eventually(()=>currentStage(1));
+    await eventually(()=>runJS("document.querySelector('.stage-context').open&&document.activeElement?.dataset.pdfReturn==='stage-drawing'&&Math.abs(document.querySelector('.view').scrollTop-"+drawingReturnTop+")<=1"),5000).catch(async e=>{
+      const actual=await runJS("({open:document.querySelector('.stage-context')?.open,focus:document.activeElement?.dataset.pdfReturn,scroll:document.querySelector('.view').scrollTop})");
+      throw new Error("PDF return expected open, source focus, and scroll "+drawingReturnTop+"; got "+JSON.stringify(actual),{cause:e});
+    });
     await viewport(320,800);
     await eventually(()=>runJS("window.innerWidth===320"));
     for(let n=1;n<=8;n++){
@@ -512,6 +564,42 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
     assert.equal(await visible("Чтобы заменить файл, загрузите файл с тем же именем."),false);
     assert.equal(await visible(longFileName),true);
     console.log("PROJECT_FILES_OK: exact Files routing, failed list retry, wrapped names, upload, cancel, delete and read-only state");
+    faultCatalog="hold";
+    assert.ok(await navProject("Склад инструмента"));
+    await eventually(()=>heldCatalog);
+    await eventually(()=>runJS("document.querySelector('.catalog-result-status[role=status]')?.textContent==='Загружаю каталог…'"));
+    await testFailure(heldCatalog,"Проверка чтения каталога.");
+    await eventually(()=>visible("Не удалось загрузить каталог."));
+    assert.equal(await visible("Каталог пока пуст"),false);
+    assert.ok(await clickText(".catalog-result-status button","Повторить"));
+    await eventually(()=>visible("Каталог пока пуст"));
+    assert.ok(await clickText(".catalog-controls-top button","Добавить позицию"));
+    const stockName="Стружколом "+("ДЕТАЛЬ".repeat(12));
+    assert.ok(await typeInto(".work-catalog .drawer input[placeholder]",stockName));
+    assert.ok(await clickText(".work-catalog .drawer button","Добавить"));
+    await eventually(()=>runJS("!!document.querySelector('.catalog-stock tbody tr')"));
+    assert.ok(await typeInto(".catalog-search input","ZZZZ_TEST_ABSENT"));
+    await eventually(()=>visible("Ничего не найдено"));
+    assert.equal(await visible("Каталог пока пуст"),false);
+    assert.ok(await clickText(".catalog-empty button","Сбросить фильтры"));
+    await eventually(()=>runJS("!!document.querySelector('.catalog-stock tbody tr')&&document.querySelector('.catalog-search input').value===''"));
+    await checkCatalog(320,800,"stock-phone");
+    assert.ok(await runJS("(()=>{const b=document.querySelector('.catalog-stock button[aria-label^=\\\"Добавить: \\\"]');b.click();return true})()"));
+    await eventually(()=>runJS("document.querySelector('.catalog-stock .qty input').value==='2'"));
+    assert.ok(await clickText(".catalog-management summary","Управление складом"));
+    assert.ok(await runJS("(()=>{const b=[...document.querySelectorAll('.catalog-actions button')].find(x=>x.textContent==='Вернуть всё как в файле');b.focus();b.click();return true})()"));
+    await eventually(()=>runJS("document.querySelector('.catalog-confirm[open]')?.innerText.includes('Все правки')&&document.activeElement?.textContent==='Отмена'"));
+    await call("Input.dispatchKeyEvent",{type:"keyDown",key:"Escape",code:"Escape",windowsVirtualKeyCode:27});
+    await call("Input.dispatchKeyEvent",{type:"keyUp",key:"Escape",code:"Escape",windowsVirtualKeyCode:27});
+    await eventually(()=>runJS("!document.querySelector('.catalog-confirm[open]')&&document.activeElement?.textContent==='Вернуть всё как в файле'&&document.querySelector('.catalog-stock .qty input').value==='2'"));
+    await viewport(1440,900);
+    await eventually(()=>runJS("innerWidth===1440"));
+    assert.ok(await navProject("Справочные таблицы"));
+    await eventually(()=>visible("Контрольный пример доступен в программе."));
+    await checkLayout(320,800,"reference-phone");
+    assert.ok(await workspaceFits());
+    assert.equal(await runJS("document.querySelectorAll('.reference-formulas dd').length"),4);
+    console.log("CATALOG_RELEASE_OK: loading/error/retry/empty/filter, local table scroll, stock add/quantity/cancel, norms, PDF, both real XLSX draft flags");
     console.log("START_STATES_OK: pending/error/empty list, upload failure/retry, archive/restore, non-PDF, long file names, both themes, responsive 1440/1024/820/390/320");
     assert.deepEqual(browserExceptions,[]);
     console.log("BROWSER_OK: empty catalog, PDF upload, persisted project, eight stages, recalculation, XLSX, 1440/820 px");
@@ -568,7 +656,26 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
   await clickText(".side .nav .lbl","Оборудование");
   await eventually(()=>runJS("document.querySelector('.part-head h1')?.textContent.includes('Оборудование предприятия')"));
   await typeInto(".search input","16к20");
-  await eventually(()=>visible("16К20"));
+  await eventually(()=>runJS("document.querySelector('.catalog-machines tbody tr')?.innerText.includes('16К20')"));
+  assert.ok(await typeInto(".catalog-fit input","-10"));
+  await eventually(()=>runJS("document.querySelector('.catalog-controls [role=alert]')?.textContent.includes('Новый фильтр не применён')"));
+  assert.ok(await typeInto(".catalog-fit input",""));
+  await eventually(()=>runJS("!document.querySelector('.catalog-controls [role=alert]')"));
+  assert.ok(await clickText(".catalog-machines tbody button","Изменить"));
+  await eventually(()=>runJS("!!document.querySelector('.work-catalog .drawer input')"));
+  await checkCatalog(390,800,"machines-phone");
+  assert.ok(await clickText(".work-catalog .drawer button","Отмена"));
+  assert.ok(await runJS("(()=>{const b=document.querySelector('.catalog-machines button[aria-label=\\\"Открыть источник\\\"]');if(!b)return false;b.click();return true})()"));
+  await eventually(()=>runJS("!!document.querySelector('.work-pdf iframe')"));
+  const catalogPdf=await runJS("document.querySelector('.work-pdf iframe').getAttribute('src')");
+  assert.match(catalogPdf,/#page=[1-9]\d*$/);
+  assert.ok(await workspaceFits());
+  assert.ok(await clickText(".pdf-toolbar .pdf-back","Вернуться"));
+  await eventually(()=>runJS("!!document.querySelector('.catalog-machines tbody tr')"));
+  for (const w of [900,901]) await checkCatalog(w,800,"machines-breakpoint-"+w);
+  await viewport(1440,900);
+  await eventually(()=>runJS("innerWidth===1440"));
+  await checkRelease();
   for(const [label,want] of [["Светлая тема","light"],["Тёмная тема","dark"]]){
     const scopedButton="([...document.querySelectorAll('.side .theme button')].find(b=>b.getAttribute('aria-label')==="+JSON.stringify(label)+"))";
     assert.ok(await runJS("(()=>{const b="+scopedButton+";if(!b)return false;b.click();return true})()"),"Missing sidebar theme button: "+label);

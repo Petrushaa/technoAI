@@ -49,7 +49,7 @@ function Source({s, onOpen}) {
   const text = [s.file, s.page && "лист " + s.page, s.section].filter(Boolean).join(" · ");
   if (s.url) return <a className="src" href={s.url} target="_blank" rel="noreferrer" title={s.excerpt || text}>{text} ↗</a>;
   if (s.file && /\.pdf$/i.test(s.file)) {
-    return <button type="button" className="src" title={s.excerpt || text} onClick={() => onOpen(s)}>
+    return <button type="button" className="src" title={s.excerpt || text} data-pdf-return={text} onClick={e => onOpen(s, e.currentTarget)}>
       <span>{text}</span> ↗</button>;
   }
   return <span className="src" title={s.excerpt || text}><span>{text}</span></span>;
@@ -689,7 +689,7 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, capt
             {facts.threads?.length > 0 && <><dt>Резьбы</dt><dd>{facts.threads.length}</dd></>}
           </dl>
           <div className="stage-context-actions">
-            <button className="btn wide" type="button" onClick={() => onOpenSource({file: view.part.file, page: 1, file_id: part})}>
+            <button className="btn wide" type="button" data-pdf-return="stage-drawing" onClick={e => onOpenSource({file: view.part.file, page: 1, file_id: part}, e.currentTarget)}>
               <Icon name="pdf"/>Открыть чертёж</button>
             {(n === 1 || n === 2) && <button className="btn wide" type="button" disabled={!!busy} ref={visionTrigger}
               aria-expanded={visionConsent} aria-controls={visionConsent ? "stage-vision-consent" : undefined} onClick={() => setVisionConsent(v => !v)}>

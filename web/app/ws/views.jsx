@@ -334,7 +334,7 @@ export function FilesView({ov, onChanged, onOpen, toast}) {
         {library.map(f => <li key={f.id}>
           <div className="work-file-name">
             <Icon name={ROLE[f.role] || "file"}/>
-            {/\.pdf$/i.test(f.name) ? <button className="link" type="button" onClick={() => onOpen(f, data.warnings)}>{f.name}</button> : <strong>{f.name}</strong>}
+            {/\.pdf$/i.test(f.name) ? <button className="link" type="button" data-pdf-return={f.id} onClick={e => onOpen(f, data.warnings, e.currentTarget)}>{f.name}</button> : <strong>{f.name}</strong>}
           </div>
           <div className="work-file-role">
             <strong>{f.role && !/^[a-z]+$/.test(f.role) ? f.role : "Вложение"}</strong>
@@ -620,54 +620,106 @@ export function TaskView({ov, onSaveBatch, toast, trackSave, setDirty, focusBatc
   </div>;
 }
 
-export function ReleaseView({ov}) {
+export function ReleaseView({ov, onProblems}) {
   const draft = ov.stats.release_draft ?? (ov.problems.length > 0 || ov.stats.confirmed_ops < ov.stats.ops);
   const missingRoutes = ov.parts.filter(p => p.ops === 0);
   const base = `${API}/ws/projects/${ov.project.id}`;
-  return <div className="page">
-    <div className="part-head"><h1>Выпуск документов</h1></div>
-    {draft && <div className="note warn" style={{marginBottom: 16}}><b>Черновик.</b> Не всё сверено: вопросов в разделе «Вопросы» — {ov.problems.length}, операций с подтверждёнными Тшт и Тпз —
-      {" "}{ov.stats.confirmed_ops} из {ov.stats.ops} добавленных. Этапов сверено: {ov.stats.steps_confirmed} из {ov.stats.steps_total}.
-      {missingRoutes.length > 0 && <p>Детали без операций ({missingRoutes.length}): {missingRoutes.map(p => p.title).join(", ")}.</p>}
-      Документы выгрузятся с пометкой «Черновик, требует проверки технологом».</div>}
-    <section className="action">
-      <div><h2>Сводная таблица Тшт и Тпз</h2><p className="what">Все детали и операции: То, Тв, а, Тшт, Тпз, Тшт-к и статус сверки. Прямой ответ на цель ТЗ.</p></div>
-      <div className="btns"><a className="btn primary big" href={`${base}/export/summary.xlsx`} download><Icon name="out"/>Скачать сводную XLSX</a></div>
+  return <div className="work-section work-release">
+    <header className="work-section-head">
+      <h1>Выпуск документов</h1>
+      <p>Проверьте готовность проекта и скачайте сводную или отдельную деталь.</p>
+    </header>
+    <section className="card work-panel release-main" aria-labelledby="release-summary">
+      <div className="release-status">
+        <h2 id="release-summary">Сводная таблица Тшт и Тпз</h2>
+        <span className={"st " + (draft ? "questions" : "confirmed")}><i aria-hidden="true"/>{draft ? "Черновик" : "Сверено технологом"}</span>
+      </div>
+      <p className="work-secondary">Все детали и операции: То, Тв, а, Тшт, Тпз, Тшт-к и статус сверки.</p>
+      <dl className="release-stats">
+        <div><dt>Этапы сверены</dt><dd>{ov.stats.steps_confirmed} из {ov.stats.steps_total}</dd></div>
+        <div><dt>Операции с подтверждёнными Тшт и Тпз</dt><dd>{ov.stats.confirmed_ops} из {ov.stats.ops}</dd></div>
+        <div><dt>Вопросы по проекту</dt><dd>{ov.problems.length}</dd></div>
+      </dl>
+      {draft && <div className="release-draft">
+        <p><strong>Документы требуют проверки технологом.</strong> В XLSX будет пометка «Черновик».</p>
+        {missingRoutes.length > 0 && <p>Детали без операций ({missingRoutes.length}): {missingRoutes.map(p => p.title).join(", ")}.</p>}
+        {ov.problems.length > 0 && <button className="btn work-secondary-button" type="button" onClick={onProblems}>Открыть вопросы</button>}
+      </div>}
+      <a className="btn primary big" href={`${base}/export/summary.xlsx`} download><Icon name="out"/>Скачать сводную XLSX</a>
     </section>
-    <h2 className="section-title">XLSX по деталям</h2>
-    <div className="cards release-cards">{ov.parts.map(p => <div className="pcard" key={p.id}>
-      <span className="t">{p.title}<small>сверено {p.done} из 8 · {p.ops === 0 ? "нет операций" : "с нормами " + (p.confirmed_ops ?? 0) + " из " + (p.ops ?? 0)}</small></span>
-      <a className="btn export-secondary" href={`${base}/parts/${p.id}/export.xlsx`} download><Icon name="out"/>Скачать XLSX</a>
-    </div>)}</div>
-    <h2 className="section-title">Запланированные документы</h2>
-    <div className="note">Маршрутная карта по ГОСТ 3.1118 и пояснительная записка запланированы, но в этой версии их нет.</div>
+    <section className="card work-panel" aria-labelledby="release-parts">
+      <h2 id="release-parts">XLSX по деталям</h2>
+      {ov.parts.length ? <ul className="release-part-list">{ov.parts.map(p => <li key={p.id}>
+        <div><strong>{p.title}</strong><p className="work-secondary">Сверено {p.done} из 8 · {p.ops === 0 ? "нет операций" : "с нормами " + (p.confirmed_ops ?? 0) + " из " + (p.ops ?? 0)}</p></div>
+        <a className="btn work-secondary-button" aria-label={"Скачать XLSX: " + p.title} href={`${base}/parts/${p.id}/export.xlsx`} download><Icon name="out"/>Скачать XLSX</a>
+      </li>)}</ul> : <p className="work-secondary">Пока нет деталей для отдельной выгрузки.</p>}
+    </section>
+    <p className="work-secondary">Маршрутная карта по ГОСТ 3.1118 и пояснительная записка пока недоступны.</p>
   </div>;
 }
 
 export function NormsView() {
-  const [cat, setCat] = useState(null);
-  useEffect(() => { get("/api/reference/turning/example").then(setCat).catch(() => setCat({})); }, []);
-  return <div className="page">
-    <div className="part-head"><h1>Справочные таблицы</h1></div>
-    <div className="note warn"><b>Нормативные числа берутся только из внесённых таблиц.</b> Таблиц припусков, режимов резания, вспомогательного времени и Тпз
-      для фрезерования, сверления, расточки, шлифования и резьбы в программе пока нет: справочник Горбацевича (djvu) не читается автоматически,
-      таблицы нужно вносить вручную со ссылкой на страницу. Поэтому такие поля в шагах остаются пустыми с причиной.</div>
-    <h2 className="section-title">Что уже есть</h2>
-    <dl className="kv">
-      <dt>Формулы</dt><dd>n = 1000·V / (π·D); То = L·i / (n·S); Тшт = (То + Тв)·(1 + а/100); Тшт-к = Тшт + Тпз / партия</dd>
-      <dt>Открытые нормативы</dt><dd>Перечень Минтруда, постановление № 6 от 21.01.2000: размеченные позиции для токарной обработки и контрольный пример §1.6
-        (Тшт 93,86 мин, Тпз 17 мин, Тшт-к 97,26 мин при партии 5). Это не карты конкретного завода.</dd>
-      <dt>Сверка формул</dt><dd>Sandvik Coromant: формулы точения в метрических единицах.</dd>
-    </dl>
-    {cat && cat.result && <p className="was" style={{marginTop: 12}}>Контрольный пример загружается из программы: модуль открытых нормативов доступен.</p>}
+  const [check, setCheck] = useState({loading: true});
+  const pending = useRef(0);
+  const load = async () => {
+    const request = ++pending.current;
+    setCheck({loading: true});
+    try {
+      const cat = await get("/api/reference/turning/example");
+      if (request === pending.current) setCheck({available: Number.isFinite(cat?.t_unit_min) && Number.isFinite(cat?.t_unit_calc_min)});
+    } catch (e) {
+      if (request === pending.current) setCheck({error: e.message});
+    }
+  };
+  useEffect(() => { load(); return () => { ++pending.current; }; }, []);
+  return <div className="work-section work-reference">
+    <header className="work-section-head">
+      <h1>Справочные таблицы</h1>
+      <p>Какие нормативы используются в расчёте и где цифры нужно сверять с источником.</p>
+    </header>
+    <section className="card work-panel" aria-labelledby="reference-coverage">
+      <h2 id="reference-coverage">Покрытие нормативов</h2>
+      <p>TechnoAI берёт числа только из внесённых таблиц. Для точения доступна часть открытых нормативов.</p>
+      <div className="reference-note">Таблиц припусков, режимов резания, вспомогательного времени и Тпз для фрезерования, сверления, расточки, шлифования и резьбы пока нет. Справочник Горбацевича (DJVU) не читается автоматически. Таблицы нужно внести вручную со ссылкой на страницу, а пока соответствующие поля остаются пустыми с объяснением причины.</div>
+    </section>
+    <section className="card work-panel" aria-labelledby="reference-formulas">
+      <h2 id="reference-formulas">Формулы</h2>
+      <dl className="reference-formulas">
+        <div><dt>Частота вращения</dt><dd>n = 1000·V / (π·D)</dd></div>
+        <div><dt>Основное время</dt><dd>То = L·i / (n·S)</dd></div>
+        <div><dt>Штучное время</dt><dd>Тшт = (То + Тв)·(1 + а/100)</dd></div>
+        <div><dt>Штучно-калькуляционное время</dt><dd>Тшт-к = Тшт + Тпз / партия</dd></div>
+      </dl>
+    </section>
+    <section className="card work-panel" aria-labelledby="reference-sources">
+      <h2 id="reference-sources">Источники и проверка</h2>
+      <ul className="reference-sources">
+        <li><strong>Минтруд, постановление № 6 от 21.01.2000</strong><p className="work-secondary">Размеченные позиции для точения и контрольный пример §1.6: Тшт 93,86 мин, Тпз 17 мин, Тшт-к 97,26 мин при партии 5. Это не карты конкретного завода.</p></li>
+        <li><strong>Sandvik Coromant</strong><p className="work-secondary">Формулы точения в метрических единицах.</p></li>
+      </ul>
+      {check.loading ? <p className="work-secondary" role="status">Загружаю контрольный пример…</p>
+        : check.error ? <div className="reference-check-error"><p className="work-feedback" role="alert">Не удалось загрузить контрольный пример. {check.error}</p>
+          <button className="btn work-secondary-button" type="button" onClick={load}>Повторить</button></div>
+        : <p className="work-secondary" role="status">{check.available ? "Контрольный пример доступен в программе." : "В программе нет контрольного примера."}</p>}
+    </section>
   </div>;
 }
 
 export function DrawingView({tab, pid, warnings, onBack}) {
-  const url = (pid ? `${API}/ws/projects/${pid}/files/${tab.part}` : `${API}/source/${tab.part}`) + `#page=${tab.page || 1}`;
-  return <div className="pdf">
-    <div className="bar">{onBack && <button className="btn small" type="button" onClick={onBack}><Icon name="back"/>Вернуться</button>}<Icon name="pdf"/><span>{tab.file}{tab.page ? ` · лист ${tab.page}` : ""}</span>{tab.excerpt && <span className="was">«{tab.excerpt}»</span>}
-      <span className="spacer"/><a href={url} target="_blank" rel="noreferrer">Открыть в новой вкладке</a></div>
+  const page = tab.page || 1;
+  const url = (pid ? `${API}/ws/projects/${pid}/files/${tab.part}` : `${API}/source/${tab.part}`) + `#page=${page}`;
+  const title = useRef(null);
+  useEffect(() => { title.current?.focus({preventScroll: true}); }, [tab.part, page]);
+  return <div className="pdf work-pdf">
+    <header className="pdf-toolbar">
+      {onBack && <button className="btn pdf-back" type="button" onClick={onBack}><Icon name="back"/>Вернуться</button>}
+      <div className="pdf-title">
+        <div><Icon name="pdf"/><h1 ref={title} tabIndex={-1}>{tab.file}</h1></div>
+        <span className="work-secondary">Лист {page}</span>
+      </div>
+      <a className="btn pdf-open" href={url} target="_blank" rel="noreferrer"><Icon name="out"/>Открыть в новой вкладке</a>
+      {tab.excerpt && <p className="work-secondary pdf-excerpt">«{tab.excerpt}»</p>}
+    </header>
     <FileWarnings warnings={warningsForFile(warnings, tab.file)}/>
     <iframe title={"Чертёж " + tab.file} src={url}/>
   </div>;

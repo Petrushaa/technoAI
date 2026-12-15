@@ -319,8 +319,8 @@ export default function Page() {
 
   const body = () => {
     switch (view?.type) {
-      case "overview": return <Overview ov={ov} running={running} onRunAll={runAll} onOpenPart={openPart} onOpenStep={openStep}
-        onProblems={() => go({type: "problems"})} onGo={type => go({type})}/>;
+      case "overview": return <Overview ov={ov} running={running} onRunAll={runAll} onOpenStep={openStep}
+        onProblems={() => go({type: "problems"})} onGo={(type, field) => go({type, field})}/>;
       case "problems": return <ProblemsView ov={ov} onOpenStep={openStep} onTask={() => go({type: "task"})}/>;
       case "step": return <StepView key={[pid, view.part, view.n, draftEpoch].join(":")} pid={pid} part={view.part} n={view.n} focus={focus} setDirty={setDirty} hasDirty={hasDirty} trackSave={trackSave} toast={toast}
         parts={ov.parts} onPart={openPart} calculationVersion={calculationVersion} batchRunning={running}
@@ -337,7 +337,7 @@ export default function Page() {
         onCatalogFiles={() => go({type: "files"})} refreshOverview={() => refresh()}/>;
       case "stock": return <StockView toast={toast} onChanged={() => refresh()}/>;
       case "machines": return <MachinesView toast={toast} onChanged={() => refresh()} onOpenSource={openSource}/>;
-      case "task": return <TaskView key={`${pid}:${draftEpoch}`} ov={ov} toast={toast} trackSave={trackSave} setDirty={setDirty}
+      case "task": return <TaskView key={`${pid}:${draftEpoch}`} ov={ov} toast={toast} trackSave={trackSave} setDirty={setDirty} focusBatch={view.field === "batch"}
         onSaveBatch={batch => selection.current.update(pid, id => patch(`/api/ws/projects/${id}`, {batch}), setOv, {mutation: true})}/>;
       case "files": return <FilesView ov={ov} toast={toast} onChanged={() => refresh()}
         onOpen={(f, warnings) => openSource({file: f.name, file_id: f.id, warnings})}/>;
@@ -366,9 +366,6 @@ export default function Page() {
       <div className="side-project">
         <button type="button" className="pswitch" onClick={leaveProject} aria-label="Все проекты" title="Все проекты">
           <span className="lbl"><small>Проект</small>{ov.project.name}</span><Icon name="menu"/></button>
-        <button className="btn run" type="button" disabled={running || !ov.parts.length} onClick={runAll}
-          title="Рассчитать черновики по всем деталям" aria-label={running ? "Считаю…" : "Рассчитать черновики по всем деталям"}>
-          {running ? <span className="spin" aria-hidden="true"/> : <Icon name="play"/>}<span>{running ? "Считаю…" : "Рассчитать все черновики"}</span></button>
       </div>
       <nav className="side-nav" id="project-menu" aria-label="Разделы проекта">
         {nav("overview", "home", "Обзор проекта")}

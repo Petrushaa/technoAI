@@ -3,7 +3,6 @@ import {useCallback, useEffect, useRef, useState} from "react";
 import Icon, {Status} from "./icons";
 import {Confirm} from "./plant";
 import {API, get, del, upload, fmt, kb, ACCEPT, STEP_HINT} from "../api.mjs";
-import {Stepper} from "./step";
 import {readNumberEntry} from "./number-entry.mjs";
 import {useDraftInput} from "./use-draft-input.mjs";
 import {noOpenProblemsText} from "./review-display.mjs";
@@ -279,81 +278,122 @@ function stageOf(ov, n) {
     label: STATE_WORD[state], sub: !list.length ? "нет деталей" : ok === list.length ? "сверен" : `сверено ${ok} из ${list.length}`};
 }
 
-export function Overview({ov, onOpenPart, onOpenStep, onRunAll, running, onProblems, onGo}) {
+function overviewStageStatus(step) {
+  if (!step.total) return "Нет деталей";
+  return `Сверено ${step.ok} из ${step.total}` + (step.state !== "confirmed" ? " · " + step.label : "") +
+    (step.questions ? ` · вопросов: ${step.questions}` : "");
+}
+
+function OverviewStages({stages, n, onSelect}) {
+  const [open, setOpen] = useState(false);
+  const toggle = useRef(null);
+  const close = () => {
+    setOpen(false);
+    if (toggle.current?.getClientRects().length) toggle.current.focus();
+  };
+  return <section className="card ov-stages" aria-labelledby="ov-stages-title"
+    onKeyDown={e => { if (e.key === "Escape" && open && toggle.current?.getClientRects().length) { e.preventDefault(); close(); } }}>
+    <h2 id="ov-stages-title">Этапы расчёта</h2>
+    <button className="btn ov-stage-toggle" type="button" ref={toggle} aria-expanded={open} aria-controls="ov-stage-list"
+      onClick={() => setOpen(v => !v)}>
+      <span><strong>{n}/8 · {stages[n - 1].title}</strong><small>{overviewStageStatus(stages[n - 1])}</small></span><Icon name="down"/>
+    </button>
+    <ol className="ov-stage-list" id="ov-stage-list" data-open={open} aria-label="Этапы проекта">
+      {stages.map(step => <li key={step.n}><button type="button" className={"ov-stage-choice " + step.state}
+        aria-current={step.n === n ? "step" : undefined} data-overview-stage={step.n}
+        onClick={() => { onSelect(step.n); close(); }}>
+        <span className="ov-stage-no">{step.n}</span><strong>{step.title}</strong>
+        <small>{overviewStageStatus(step)}</small>
+      </button></li>)}
+    </ol>
+  </section>;
+}
+
+export function Overview({ov, onOpenStep, onRunAll, running, onProblems, onGo}) {
   const s = ov.stats;
+  const hasParts = ov.parts.length > 0;
   const started = ov.parts.some(p => p.started);
   const stages = [1, 2, 3, 4, 5, 6, 7, 8].map(n => stageOf(ov, n));
   const [sel, setSel] = useState(() => (stages.find(x => x.state !== "confirmed") || stages[7]).n);
+  const [questionLimit, setQuestionLimit] = useState(12);
   const st = stages[sel - 1];
   const qs = ov.problems.filter(x => x.step === sel);
-  const projQ = ov.problems.filter(x => !x.part);
-  return <div className="dash">
-    <FileWarnings warnings={ov.warnings} onMore={() => onGo("files")}/>
-    <div className="dash-top">
-      <section className="card proj">
-        <span className="tile big"><Icon name="box"/></span>
-        <div>
-          <h2>{ov.project.name}</h2>
-          <dl className="params">
-            <div><dt>Производство</dt><dd>{ov.params.production || <span className="miss">не прочитано из ТЗ</span>}</dd></div>
-            <div><dt>Кз</dt><dd>{fmt(ov.params.load_factor) || <span className="miss">нет</span>}</dd></div>
-            <div><dt>Партия</dt><dd>{ov.params.batch || <button className="link" type="button" onClick={() => onGo("task")}>задать</button>}</dd></div>
-          </dl>
-        </div>
-      </section>
-      <section className="card banner">
-        <div className="bn-text">
-          <b className="bn-num">{s.steps_confirmed}<small> из {s.steps_total}</small></b>
-          <span>этапов сверено по {ov.parts.length} {plural(ov.parts.length, "детали", "деталям", "деталям")}</span>
-        </div>
-        <button className="btn light big" type="button" disabled={running || !ov.parts.length} onClick={onRunAll}>
-          {running ? <span className="spin" aria-hidden="true"/> : <Icon name={started ? "refresh" : "play"}/>}{started ? "Пересчитать черновики" : "Рассчитать черновики по всем деталям"}</button>
-      </section>
-    </div>
-
-    {projQ.length > 0 && <section className="card pq">
-      <Icon name="warn"/><div><b>Нужно для расчёта</b>{projQ.map((x, i) => <span key={i}>{x.label}: {x.text}</span>)}</div>
-      <button className="btn" type="button" onClick={() => onGo("task")}>Открыть ТЗ</button>
-    </section>}
-
-    <section className="card stages">
-      <div className="stages-head">
-        <h3>Этапы расчёта</h3>
-        <span className="muted">Выберите этап — ниже его состояние по каждой детали и вопросы этого этапа</span>
+  const attention = [...ov.problems.filter(x => !x.part), ...ov.problems.filter(x => x.part)].slice(0, 3);
+  const openProblem = x => x.part ? onOpenStep(x.part, x.step, x.field)
+    : x.field === "files" ? onGo("files") : onGo("task", x.field === "batch" ? "batch" : null);
+  return <div className="overview">
+    <section className="card ov-hero" aria-labelledby="ov-title">
+      <div className="ov-identity">
+        <p className="ov-eyebrow">Обзор проекта</p>
+        <h1 id="ov-title">{ov.project.name}</h1>
+        <dl className="ov-params">
+          <div><dt>Тип производства</dt><dd>{ov.params.production || "Не указан"}</dd></div>
+          <div><dt>Коэффициент загрузки</dt><dd>{fmt(ov.params.load_factor) || "Не указан"}</dd></div>
+          <div><dt>Размер партии</dt><dd>{ov.params.batch || "Не задан"}</dd></div>
+        </dl>
       </div>
-      <Stepper steps={stages} n={sel} onGo={setSel} label="Этапы проекта"/>
+      <div className="ov-run">
+        {hasParts ? <>
+          <div className="ov-progress">
+            <span>Сверено этапов</span>
+            <strong>{s.steps_confirmed} <small>из {s.steps_total}</small></strong>
+            <progress value={s.steps_confirmed} max={s.steps_total} aria-label="Доля сверенных этапов"/>
+          </div>
+          <button className="btn primary ov-main-action" type="button" disabled={running} onClick={onRunAll}>
+            {running ? <span className="spin" aria-hidden="true"/> : <Icon name={started ? "refresh" : "play"}/>}
+            {running ? "Рассчитываю черновики…" : started ? "Пересчитать черновики" : "Рассчитать черновики по всем деталям"}
+          </button>
+          {running && <span className="sr" role="status">Идёт расчёт черновиков</span>}
+        </> : <>
+          <p>Пока нет деталей для расчёта.</p>
+          <button className="btn primary ov-main-action" type="button" onClick={() => onGo("files")}><Icon name="up"/>Добавить чертежи</button>
+        </>}
+      </div>
     </section>
-
-    <div className="stage-body">
-      <section className="card stage-parts">
-        <div className="sp-head">
-          <span className="sico big"><Icon name={"s" + sel}/></span>
-          <div><small>Этап {sel} из 8</small><h2>{st.title}</h2></div>
-        </div>
-        <p className="muted">{STEP_HINT[sel]}</p>
-        {ov.parts.length === 0 && <p className="muted">Чертежей нет. <button className="link" type="button" onClick={() => onGo("files")}>Добавьте PDF в файлы проекта</button>.</p>}
-        <div className="rows">{ov.parts.map(p => {
+    {attention.length > 0 && <section className="card ov-attention" aria-labelledby="ov-attention-title">
+      <div className="ov-section-head">
+        <h2 id="ov-attention-title">Требует внимания</h2>
+        <button className="link" type="button" onClick={onProblems}>Все вопросы</button>
+      </div>
+      <ul className="ov-attention-list">
+        {attention.map((x, i) => <li key={i}>
+          <div>
+            <strong>{x.label}</strong>
+            {x.part && <small>{x.part_title} · этап {x.step}</small>}
+            <p>{x.field === "batch" && !x.part ? "Без размера партии не считается Тшт-к. Черновики можно рассчитать." : x.text}</p>
+          </div>
+          <button className="btn ghost" type="button" aria-label={x.part ? "К вопросу: " + x.label + " · " + x.part_title : undefined}
+            onClick={() => openProblem(x)}>
+            {x.part ? "К вопросу" : x.field === "files" ? "К файлам" : x.field === "batch" ? "Задать партию" : "Открыть ТЗ"}<Icon name="chev"/>
+          </button>
+        </li>)}
+      </ul>
+    </section>}
+    <FileWarnings warnings={ov.warnings} onMore={() => onGo("files")}/>
+    <OverviewStages stages={stages} n={sel} onSelect={n => { setSel(n); setQuestionLimit(12); }}/>
+    <div className="ov-stage-body" aria-label="Детали и вопросы выбранного этапа">
+      <section className="card ov-parts" aria-labelledby="ov-parts-title">
+        <p className="ov-eyebrow">Этап {sel} из 8</p><h2 id="ov-parts-title">{st.title}</h2>
+        <p className="ov-secondary">{STEP_HINT[sel]}</p>
+        {!hasParts && <p className="ov-secondary">Чертежей пока нет.</p>}
+        {hasParts && <ul className="ov-part-list" aria-label="Детали этапа">{ov.parts.map(p => {
           const x = p.steps.find(y => y.n === sel) || {state: "new"};
-          const q = qs.filter(y => y.part === p.id).length;
-          return <button className={"row-btn sp-row " + x.state} type="button" key={p.id} onClick={() => onOpenStep(p.id, sel)}>
+          const q = qs.filter(y => y.part === p.id).length || (x.state === "questions" ? x.questions : 0);
+          return <li key={p.id}><button className="ov-part" type="button" onClick={() => onOpenStep(p.id, sel)}>
             <span className="tile"><Icon name={x.state === "confirmed" ? "check" : p.type === "casting" ? "box" : "s1"}/></span>
-            <span className="rt"><b>{p.title}</b><small>{p.type_label} · сверено этапов {p.done} из 8</small></span>
-            <span className={"chip " + x.state}>{x.state === "questions" || q ? `вопросов: ${q || x.questions}` : STATE_WORD[x.state]}</span>
-            <span className="go">{x.state === "new" ? "Посчитать" : x.state === "confirmed" ? "Открыть" : "Сверить"}<Icon name="chev"/></span>
-          </button>;
-        })}</div>
-        <div className="sp-nav">
-          <button className="btn" type="button" disabled={sel === 1} onClick={() => setSel(sel - 1)}><Icon name="back"/>Этап {Math.max(1, sel - 1)}</button>
-          <button className="btn" type="button" disabled={sel === 8} onClick={() => setSel(sel + 1)}>Этап {Math.min(8, sel + 1)}<Icon name="arrow"/></button>
-        </div>
+            <span className="ov-part-name"><strong>{p.title}</strong><small>{p.type_label} · сверено {p.done} из 8</small></span>
+            <span className={"ov-part-state " + x.state}>{STATE_WORD[x.state]}{q ? ` · вопросов: ${q}` : ""}</span><Icon name="chev"/>
+          </button></li>;
+        })}</ul>}
       </section>
-
-      <section className="card qcard">
-        <h3>Вопросы этапа {sel} <span className="count">{qs.length}</span>
-          {ov.problems.length > 0 && <button className="link" type="button" onClick={onProblems}>Все вопросы по этапам</button>}</h3>
-        {qs.length === 0 && <p className="ok-msg">{!started ? "Вопросы появятся после расчёта." : st.state === "confirmed" ? "Этап сверен по всем деталям." : "На этом этапе вопросов нет. Откройте деталь и подтвердите значения."}</p>}
-        {qs.slice(0, 12).map((x, i) => <Problem key={i} x={x} onOpenStep={onOpenStep} onTask={() => onGo("task")}/>)}
-        {qs.length > 12 && <button className="link" type="button" onClick={onProblems}>Ещё {qs.length - 12}</button>}
+      <section className="card ov-questions" aria-labelledby="ov-questions-title">
+        <div className="ov-section-head">
+          <h2 id="ov-questions-title">Вопросы этапа {sel} <span className="count">{qs.length}</span></h2>
+          {ov.problems.length > 0 && <button className="link" type="button" onClick={onProblems}>Все вопросы</button>}
+        </div>
+        {qs.length === 0 && <p className="ov-secondary">{!started ? "Вопросы появятся после расчёта." : st.state === "confirmed" ? "Этап сверен по всем деталям." : "По этому этапу вопросов нет. Откройте деталь для сверки."}</p>}
+        <div className="ov-question-list">{qs.slice(0, questionLimit).map((x, i) => <Problem key={i} x={x} onOpenStep={onOpenStep} onTask={() => openProblem(x)}/>)}</div>
+        {qs.length > questionLimit && <button className="link ov-show-more" type="button" onClick={() => setQuestionLimit(w => w + 12)}>Показать ещё</button>}
       </section>
     </div>
   </div>;
@@ -387,7 +427,13 @@ export function ProblemsView({ov, onOpenStep, onTask}) {
   </div>;
 }
 
-export function TaskView({ov, onSaveBatch, toast, trackSave, setDirty}) {
+export function TaskView({ov, onSaveBatch, toast, trackSave, setDirty, focusBatch}) {
+  const batchControl = useRef(null);
+  useEffect(() => {
+    if (!focusBatch) return;
+    batchControl.current?.focus({preventScroll: true});
+    batchControl.current?.scrollIntoView({block: "center"});
+  }, [focusBatch]);
   const onDirty = useCallback(dirty => setDirty("task:batch", dirty), [setDirty]);
   const batch = useDraftInput(ov.params.batch ?? "", onDirty);
   const [error, setError] = useState("");
@@ -416,7 +462,7 @@ export function TaskView({ov, onSaveBatch, toast, trackSave, setDirty}) {
       <dt>Коэффициент загрузки</dt><dd className="mono">{fmt(ov.task.load_factor) || "—"} <span className="was">из ТЗ</span></dd>
       <dt><label htmlFor="batch">Размер партии, шт</label></dt>
       <dd style={{display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap"}}>
-        <input id="batch" className={"inp num" + (batch.value === "" ? " empty" : "")} style={{maxWidth: 140}}
+        <input id="batch" ref={batchControl} className={"inp num" + (batch.value === "" ? " empty" : "")} style={{maxWidth: 140}}
           value={batch.value} placeholder="не задан" inputMode="numeric"
           aria-invalid={error ? true : undefined} aria-describedby={error ? "batch-error" : undefined}
           onChange={e => { setError(""); batch.edit(e.target.value); }} onBlur={save}

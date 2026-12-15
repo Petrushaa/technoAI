@@ -169,6 +169,67 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
     await eventually(()=>visible("Рассчитать черновики по всем деталям"));
     console.log("START_UPLOAD_OK: disabled, picker, remove, drag/drop, explicit create, name and project list");
 
+    const oneRunAction=()=>runJS("(()=>{const buttons=[...document.querySelectorAll('.app button')].filter(b=>b.getClientRects().length&&/^(Рассчитать|Пересчитать) (все )?черновики/.test(b.getAttribute('aria-label')||b.textContent.trim()));return buttons.length===1&&buttons[0].matches('.ov-main-action')})()");
+    const overviewStage=n=>runJS("(n=>{const b=document.querySelector('[data-overview-stage='+JSON.stringify(String(n))+']');if(!b)return false;b.click();return true})("+n+")");
+    const railMode=()=>runJS("(()=>{const grid=document.querySelector('.ov-stage-list');return getComputedStyle(grid).display==='none'?0:getComputedStyle(grid).gridTemplateColumns.split(' ').length})()");
+    const overviewFits=()=>runJS("(()=>{const view=document.querySelector('.view');return view.scrollWidth<=view.clientWidth+1&&document.documentElement.scrollWidth<=document.documentElement.clientWidth+1})()");
+    assert.equal(await oneRunAction(),true);
+    assert.equal(await runJS("document.querySelector('.ov-progress progress').max"),8);
+    assert.equal(await railMode(),8);
+    assert.equal(await overviewStage(3),true);
+    await eventually(()=>runJS("document.querySelector('[data-overview-stage=\"3\"]')?.getAttribute('aria-current')==='step'&&document.querySelector('.ov-parts h2')?.textContent==='Оборудование'"));
+    assert.equal(await runJS("document.querySelectorAll('.ov-part-list button').length"),1);
+    assert.equal(await visible("Без размера партии не считается Тшт-к. Черновики можно рассчитать."),true);
+    assert.equal(await clickRole("Задать партию"),true);
+    await eventually(()=>runJS("document.activeElement?.id==='batch'"));
+    assert.equal(await clickRole("Обзор проекта"),true);
+    await eventually(()=>runJS("!!document.querySelector('.ov-stage-list')"));
+    for(const [width,height] of [[1440,900],[1024,768],[901,800],[900,800],[820,800],[390,740],[320,640]]){
+      await viewport(width,height);
+      await eventually(()=>runJS("window.innerWidth==="+width));
+      assert.equal(await overviewFits(),true,"Layout overflow at "+width);
+    }
+    await viewport(820,800);
+    await eventually(()=>runJS("window.innerWidth===820"));
+    assert.equal(await railMode(),4);
+    await viewport(320,640);
+    await eventually(()=>runJS("window.innerWidth===320"));
+    const startTrigger=".ov-stage-toggle";
+    assert.equal(await railMode(),0);
+    await runJS("document.querySelector('.mobile-menu').click()");
+    await eventually(()=>runJS("document.querySelector('.app').classList.contains('side-open')"));
+    await runJS("document.querySelector('.side .theme button:nth-child(2)').click()");
+    await eventually(()=>runJS("document.documentElement.dataset.theme==='dark'"));
+    await runJS("document.querySelector('.side-head .only-narrow').click()");
+    assert.equal(await overviewFits(),true);
+    assert.ok(await runJS("(()=>{const b=document.querySelector('.ov-stage-toggle');b.focus();return document.activeElement===b})()"));
+    await call("Input.dispatchKeyEvent",{type:"keyDown",key:" ",code:"Space",windowsVirtualKeyCode:32,text:" "});
+    await call("Input.dispatchKeyEvent",{type:"keyUp",key:" ",code:"Space",windowsVirtualKeyCode:32});
+    await eventually(async()=>await railMode()===1);
+    assert.equal(await runJS("document.querySelectorAll('.ov-stage-list button').length"),8);
+    assert.equal(await overviewFits(),true);
+    await call("Input.dispatchKeyEvent",{type:"keyDown",key:"Escape",code:"Escape",windowsVirtualKeyCode:27});
+    await call("Input.dispatchKeyEvent",{type:"keyUp",key:"Escape",code:"Escape",windowsVirtualKeyCode:27});
+    await eventually(async()=>await railMode()===0);
+    assert.equal(await runJS("document.activeElement===document.querySelector('.ov-stage-toggle')"),true);
+    await runJS("document.querySelector('.ov-stage-toggle').click()");
+    await eventually(async()=>await railMode()===1);
+    await runJS("document.querySelector('.ov-stage-choice').focus()");
+    await call("Input.dispatchKeyEvent",{type:"keyDown",key:"Escape",code:"Escape",windowsVirtualKeyCode:27});
+    await call("Input.dispatchKeyEvent",{type:"keyUp",key:"Escape",code:"Escape",windowsVirtualKeyCode:27});
+    await eventually(async()=>await railMode()===0);
+    assert.equal(await runJS("document.activeElement===document.querySelector("+JSON.stringify(startTrigger)+")"),true);
+    await runJS("document.querySelector('.ov-stage-toggle').click()");
+    await eventually(async()=>await railMode()===1);
+    assert.equal(await overviewStage(8),true);
+    await eventually(()=>runJS("document.querySelector('.ov-parts h2')?.textContent==='Норма времени Тшт и Тпз'&&document.activeElement===document.querySelector('.ov-stage-toggle')"));
+    assert.equal(await railMode(),0);
+    await viewport(1440,900);
+    await eventually(()=>runJS("window.innerWidth===1440"));
+    await runJS("document.querySelector('.side .theme button:first-child').click()");
+    await eventually(()=>runJS("document.documentElement.dataset.theme==='light'"));
+    console.log("OVERVIEW_LAYOUT_OK: one action, batch focus, 8/4/disclosed stages, keyboard and both themes, 320 to 1440 px");
+
     // Desktop rail and theme are independent preferences; the mobile menu stays expanded.
     const tap = selector => runJS("(q=>{const el=document.querySelector(q);if(!el)return false;el.click();return true})("+JSON.stringify(selector)+")");
     const railWidth = () => runJS("document.querySelector('.side').getBoundingClientRect().width");
@@ -262,6 +323,15 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
     assert.equal(overview.parts.length,1);
     assert.equal(overview.parts[0].steps.length,8);
     assert.ok(overview.files.some(file=>file.name===DEMO_PDF && file.role==="Чертёж"));
+    const detailQuestion=overview.problems.find(q=>q.part&&q.step!==2&&q.field);
+    assert.ok(detailQuestion,"The calculated demo must expose a linked detail question");
+    assert.equal(await overviewStage(detailQuestion.step),true);
+    const questionCount=overview.problems.filter(q=>q.step===detailQuestion.step).length;
+    await eventually(()=>runJS("document.querySelector('.ov-stage-choice[aria-current=step]')?.textContent.includes("+JSON.stringify("вопросов: "+questionCount)+")"));
+    await eventually(()=>runJS("document.querySelectorAll('.ov-question-list button').length>0"));
+    assert.ok(await runJS("(label=>{const b=[...document.querySelectorAll('.ov-question-list button')].find(x=>x.querySelector('b')?.textContent===label);if(!b)return false;b.click();return true})("+JSON.stringify(detailQuestion.label)+")"));
+    await eventually(()=>currentStage(detailQuestion.step));
+    await eventually(()=>runJS("!!document.activeElement?.closest('#'+CSS.escape("+JSON.stringify("f-"+detailQuestion.field)+"))"));
 
     const xlsx=await fetch(appUrl+"backend/ws/projects/"+encodeURIComponent(projects[0].id)+"/export/summary.xlsx",
       {signal:AbortSignal.timeout(6000)});
@@ -314,6 +384,15 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
     const noPdf=(await get("ws/projects")).find(p=>p.name==="Проект без PDF");
     assert.ok(noPdf);
     assert.deepEqual((await get("ws/projects/"+encodeURIComponent(noPdf.id))).parts,[]);
+    await viewport(1440,900);
+    await eventually(()=>runJS("window.innerWidth===1440&&document.querySelector('.view h1')?.textContent==='Файлы проекта'"));
+    assert.ok(await runJS("(()=>{const b=document.querySelector('.side-nav button[aria-label=\"Обзор проекта\"]');if(!b)return false;b.click();return true})()"));
+    await eventually(()=>runJS("document.querySelector('.ov-main-action')?.textContent==='Добавить чертежи'"));
+    assert.equal(await runJS("!!document.querySelector('.ov-progress')"),false,"Do not show zero-of-zero progress");
+    assert.equal(await visible("Нет чертежей"),true);
+    assert.equal(await clickRole("К файлам"),true);
+    await eventually(()=>runJS("document.querySelector('.view h1')?.textContent==='Файлы проекта'"));
+    console.log("OVERVIEW_ACTIONS_OK: run, exact question field, missing drawings redirects to Files");
     console.log("START_STATES_OK: pending/error/empty list, upload failure/retry, archive/restore, non-PDF, long file names, both themes, responsive 1440/1024/820/390/320");
     assert.deepEqual(browserExceptions,[]);
     console.log("BROWSER_OK: empty catalog, PDF upload, persisted project, eight stages, recalculation, XLSX, 1440/820 px");
@@ -325,7 +404,7 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
   for(const part of ["Вал 1","Вал 2","Корпус 1","Корпус 2"]) if(!(await visible(part)))throw new Error("Part missing: "+part);
   await clickRole("Рассчитать черновики по всем деталям");
   await eventually(()=>visible("Пересчитать черновики"),60000);
-  await eventually(()=>runJS("document.querySelectorAll('.stages .stepper li').length===8&&document.querySelectorAll('.stage-parts .sp-row').length===4"));
+  await eventually(()=>runJS("document.querySelectorAll('.ov-stage-list button').length===8&&document.querySelectorAll('.ov-part-list button').length===4"));
   await clickText(".partnav .lbl","Вал 1");
   await eventually(()=>runJS("document.querySelectorAll('.stage-picker .stage-choice').length===8"));
   assert.ok(await openStage(3));

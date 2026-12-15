@@ -45,80 +45,6 @@ export function Confirm({text, yes, onYes, onClose, danger = false, disabled = f
   </div>;
 }
 
-function CatalogConfirm({text, yes, onYes, onClose}) {
-  const box = useRef(null);
-  const cancel = useRef(null);
-  const trigger = useRef(null);
-  useEffect(() => {
-    if (!box.current.open) {
-      trigger.current = document.activeElement;
-      box.current.showModal();
-      cancel.current.focus();
-    }
-  }, []);
-  const close = confirm => {
-    box.current.close();
-    if (trigger.current?.isConnected) trigger.current.focus({preventScroll: true});
-    onClose();
-    if (confirm) onYes();
-  };
-  return <dialog ref={box} className="card confirm-box catalog-confirm" aria-labelledby="catalog-confirm-title"
-    aria-describedby="catalog-confirm-context" onCancel={e => { e.preventDefault(); close(false); }}
-    onClick={e => {
-      if (e.target !== e.currentTarget) return;
-      const r = e.currentTarget.getBoundingClientRect();
-      if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) close(false);
-    }}>
-    <h2 id="catalog-confirm-title">Подтвердите действие</h2>
-    <p id="catalog-confirm-context">{text}</p>
-    <div className="row">
-      <button className="btn" type="button" ref={cancel} onClick={() => close(false)}>Отмена</button>
-      <button className="btn primary" type="button" onClick={() => close(true)}>{yes}</button>
-    </div>
-  </dialog>;
-}
-
-function CatalogHeader({title, source, edited, fallback}) {
-  return <header className="work-section-head catalog-head part-head">
-    <h1>{title}</h1>
-    <p>{source ? <>Источник: <span>{source}</span></> : fallback}{edited != null && <> · Ручных изменений: <span>{edited}</span></>}</p>
-  </header>;
-}
-
-function CatalogSearch({name, value, onChange, placeholder, inputRef}) {
-  return <div className="search catalog-search">
-    <Icon name="search"/>
-    <input ref={inputRef} type="search" aria-label={name} value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder}/>
-    {value && <button className="btn small ghost" type="button" aria-label="Очистить поиск"
-      onClick={() => { onChange(""); inputRef.current?.focus(); }}><Icon name="x"/></button>}
-  </div>;
-}
-
-function CatalogResults({data, loading, error, retry, name, empty, emptyFiltered, clearFilters, children}) {
-  const hasRows = data?.items.length > 0;
-  const showResults = !error || error.offset > 0;
-  return <section className="card catalog-results" aria-label={name}>
-    <div className="catalog-result-head">
-      <h2>Позиции каталога</h2>
-      {showResults && data && <span className="count">Найдено <b>{fmt(data.found)}</b> из {fmt(data.total)}</span>}
-    </div>
-    {loading && <p className="catalog-result-status work-secondary" role="status">{data ? "Обновляю список…" : "Загружаю каталог…"}</p>}
-    {error && <div className="catalog-result-status catalog-feedback">
-      <p className="work-feedback" role="alert">{error.offset ? "Не удалось загрузить следующие позиции." : "Не удалось загрузить каталог."} {error.message}</p>
-      <button className="btn" type="button" disabled={loading} onClick={() => retry(error.offset)}>Повторить</button>
-    </div>}
-    {!loading && showResults && data && !hasRows && <div className="catalog-result-status catalog-empty">
-      <h3>{data.total ? "Ничего не найдено" : "Каталог пока пуст"}</h3>
-      <p className="work-secondary">{data.total ? emptyFiltered : empty}</p>
-      {data.total > 0 && <button className="btn" type="button" onClick={clearFilters}>Сбросить фильтры</button>}
-    </div>}
-    {showResults && hasRows && <>
-      <p className="work-secondary catalog-scroll-hint">Прокрутите таблицу вправо, чтобы увидеть все столбцы.</p>
-      <div className="catalog-table" role="region" aria-label={name + ": таблица"} tabIndex={0}>{children}</div>
-    </>}
-  </section>;
-}
-
 /* ---------------- склад ---------------- */
 export function StockView({toast, onChanged}) {
   const [q, setQ] = useState("");
@@ -130,7 +56,6 @@ export function StockView({toast, onChanged}) {
   const [ask, setAsk] = useState(null);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
   const dq = useDebounced(q);
   const searchRef = useRef(null);
   const fileRef = useRef(null);
@@ -138,7 +63,6 @@ export function StockView({toast, onChanged}) {
   const load = async (offset = 0) => {
     const request = ++pending.current;
     setLoading(true);
-    setError(null);
     const p = new URLSearchParams({q: dq, kind, limit: "100", offset: String(offset)});
     if (inStock) p.set("in_stock", "true");
     if (edited) p.set("edited", "true");
@@ -146,7 +70,7 @@ export function StockView({toast, onChanged}) {
       const next = await get("/api/plant/stock?" + p);
       if (request === pending.current) setData(old => offset && old ? {...next, items: [...old.items, ...next.items]} : next);
     } catch (e) {
-      if (request === pending.current) setError({message: e.message, offset});
+      if (request === pending.current) toast(e.message, true);
     } finally {
       if (request === pending.current) setLoading(false);
     }
@@ -181,50 +105,41 @@ export function StockView({toast, onChanged}) {
     else importFile(file)();
   };
 
-  const clearFilters = () => { setQ(""); setKind(""); setInStock(false); setEdited(false); };
-  return <div className="work-section work-catalog">
-    <CatalogHeader title="Общий склад инструмента" source={data?.meta?.source} edited={data?.meta?.edited}
-      fallback={data ? "Файл склада не загружен" : "Остатки инструмента для всех проектов"}/>
-    <section className="card work-panel catalog-controls" aria-label="Поиск и управление складом">
-      <div className="catalog-controls-top">
-        <CatalogSearch name="Поиск по складу" value={q} onChange={setQ} inputRef={searchRef} placeholder="Метчик M12, сверло 10, Т15К6"/>
-        <button className="btn primary" type="button" onClick={() => setAdding(true)}><Icon name="plus"/>Добавить позицию</button>
-      </div>
-      <div className="catalog-filters">
-        <div className="chips" role="group" aria-label="Вид инструмента">
-          <button type="button" className={"chip" + (!kind ? " on" : "")} aria-pressed={!kind} onClick={() => setKind("")}>Все</button>
-          {data && Object.entries(data.kinds).map(([k, l]) => <button key={k} type="button" className={"chip" + (kind === k ? " on" : "")}
-            aria-pressed={kind === k} onClick={() => setKind(kind === k ? "" : k)}>{l}</button>)}
-        </div>
-        <div className="chips" role="group" aria-label="Остатки и изменения">
-          <button type="button" className={"chip" + (inStock ? " on" : "")} aria-pressed={inStock} onClick={() => setInStock(v => !v)}>Только в наличии</button>
-          <button type="button" className={"chip" + (edited ? " on" : "")} aria-pressed={edited} onClick={() => setEdited(v => !v)}>Только изменённые</button>
-        </div>
-      </div>
-      <details className="catalog-management">
-        <summary>Управление складом</summary>
-        <p className="work-secondary">Изменения общего склада применяются ко всем проектам.</p>
-        <div className="catalog-actions">
-          <input ref={fileRef} type="file" accept=".xlsx" hidden onChange={selectFile}/>
-          <button className="btn" type="button" disabled={busy || loading || !data} onClick={() => fileRef.current?.click()}>{busy ? "Загрузка…" : "Заменить общий склад из XLSX"}</button>
-          <button className="btn" type="button" onClick={undo}><Icon name="undo"/>Отменить последнее</button>
-          <button className="btn" type="button" onClick={() => setAsk({
-            text: "Восстановить предыдущий снимок склада для всех проектов?", yes: "Восстановить",
-            go: async () => {
-              try { await post("/api/plant/stock/restore-snapshot"); toast("Предыдущий склад восстановлен."); changed(); }
-              catch (e) { toast(e.message, true); }
-            }
-          })}>Восстановить предыдущий склад</button>
-          <button className="btn" type="button" onClick={() => setAsk({text: "Вернуть общий склад как в файле? Все правки, добавленные и удалённые позиции будут отменены.", yes: "Вернуть как в файле",
-            go: async () => { await post("/api/plant/stock/reset"); toast("Склад возвращён к файлу."); changed(); }})}>Вернуть всё как в файле</button>
-        </div>
-      </details>
-    </section>
+  return <div className="page wide">
+    <div className="part-head"><h1>Общий склад инструмента</h1>
+      <span className="sub">{data?.meta?.source || "Файл склада не загружен"} · изменено в программе: {data?.meta?.edited ?? 0}</span></div>
+    <div className="toolbar">
+      <label className="search"><Icon name="search"/><span className="sr">Поиск по складу</span>
+        <input ref={searchRef} value={q} onChange={e => setQ(e.target.value)} placeholder="Например: метчик M12, сверло 10, Т15К6"/>
+        {q && <button className="btn small ghost" type="button" aria-label="Очистить поиск" onClick={() => setQ("")}><Icon name="x"/></button>}
+      </label>
+      {data && <span className="count">Найдено <b>{fmt(data.found)}</b> из {fmt(data.total)}</span>}
+      <span style={{flex: 1}}/>
+      <button className="btn" type="button" onClick={undo}><Icon name="undo"/>Отменить последнее</button>
+      <button className="btn" type="button" onClick={() => setAsk({
+        text: "Восстановить предыдущий снимок склада для всех проектов?", yes: "Восстановить",
+        go: async () => {
+          try { await post("/api/plant/stock/restore-snapshot"); toast("Предыдущий склад восстановлен."); changed(); }
+          catch (e) { toast(e.message, true); }
+        }
+      })}>Восстановить предыдущий склад</button>
+      <button className="btn" type="button" onClick={() => setAsk({text: "Вернуть общий склад как в файле? Все правки, добавленные и удалённые позиции будут отменены.", yes: "Вернуть как в файле",
+        go: async () => { await post("/api/plant/stock/reset"); toast("Склад возвращён к файлу."); changed(); }})}>Вернуть всё как в файле</button>
+      <input ref={fileRef} type="file" accept=".xlsx" hidden onChange={selectFile}/>
+      <button className="btn" type="button" disabled={busy || loading} onClick={() => fileRef.current?.click()}>{busy ? "Загрузка…" : "Заменить общий склад из XLSX"}</button>
+      <button className="btn primary" type="button" onClick={() => setAdding(true)}><Icon name="plus"/>Добавить позицию</button>
+    </div>
+    <div className="chips" role="group" aria-label="Вид инструмента">
+      <button type="button" className={"chip" + (!kind ? " on" : "")} aria-pressed={!kind} onClick={() => setKind("")}>Все</button>
+      {data && Object.entries(data.kinds).map(([k, l]) => <button key={k} type="button" className={"chip" + (kind === k ? " on" : "")}
+        aria-pressed={kind === k} onClick={() => setKind(kind === k ? "" : k)}>{l}</button>)}
+      <span style={{width: 12}}/>
+      <button type="button" className={"chip" + (inStock ? " on" : "")} aria-pressed={inStock} onClick={() => setInStock(v => !v)}>Только в наличии</button>
+      <button type="button" className={"chip" + (edited ? " on" : "")} aria-pressed={edited} onClick={() => setEdited(v => !v)}>Только изменённые</button>
+    </div>
     {adding && <AddStock onClose={() => setAdding(false)} kinds={data?.kinds || {}} onAdded={() => { setAdding(false); changed(); toast("Позиция добавлена."); }} toast={toast}/>}
-    <CatalogResults data={data} loading={loading} error={error} retry={load} name="Склад инструмента"
-      empty="Загрузите файл «Перечень инструмента на складе.xlsx» или добавьте позицию вручную."
-      emptyFiltered="Попробуйте часть названия или размер." clearFilters={clearFilters}>
-    {data && <table className="tbl catalog-stock">
+    {data && data.items.length === 0 && <div className="empty-state"><p>{data.total ? "Ничего не найдено. Попробуйте часть названия или размер." : "Загрузите файл «Перечень инструмента на складе.xlsx» или добавьте позицию вручную."}</p></div>}
+    {data && data.items.length > 0 && <table className="tbl">
       <thead><tr><th>Наименование</th><th>Вид</th><th className="numc">Остаток</th><th>Ед.</th><th/></tr></thead>
       <tbody>{data.items.map(s => <tr key={s.key} className={s.edited || s.added ? "edited" : ""}>
         <td>{s.name}{s.added ? <span className="flag">добавлено</span> : s.edited ? <span className="flag">изменено{s.was?.quantity != null ? `, было ${fmt(s.was.quantity)}` : ""}</span> : null}
@@ -240,10 +155,9 @@ export function StockView({toast, onChanged}) {
         </div></td>
       </tr>)}</tbody>
     </table>}
-    </CatalogResults>
-    {!error && data && data.found > data.items.length && <div className="more"><button className="btn" type="button" disabled={loading} onClick={() => load(data.items.length)}>
+    {data && data.found > data.items.length && <div className="more"><button className="btn" type="button" disabled={loading} onClick={() => load(data.items.length)}>
       Показать ещё ({fmt(data.found - data.items.length)})</button></div>}
-    {ask && <CatalogConfirm text={ask.text} yes={ask.yes} onYes={() => ask.go().catch(e => toast(e.message, true))} onClose={() => setAsk(null)}/>}
+    {ask && <Confirm text={ask.text} yes={ask.yes} onYes={() => ask.go().catch(e => toast(e.message, true))} onClose={() => setAsk(null)}/>}
   </div>;
 }
 
@@ -297,32 +211,19 @@ export function MachinesView({toast, onChanged, onOpenSource}) {
   const [data, setData] = useState(null);
   const [edit, setEdit] = useState(null);
   const [ask, setAsk] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
   const dq = useDebounced(q), dd = useDebounced(dia, 300), dl = useDebounced(len, 300);
   const searchRef = useRef(null);
-  const pending = useRef(0);
-  const load = async () => {
-    const request = ++pending.current;
+  const load = () => {
     const p = new URLSearchParams({q: dq, section, kind});
     if (cnc) p.set("cnc", "true");
     if (working) p.set("working", "true");
     const diameter = readNumberEntry(dd, {positive: true}), length = readNumberEntry(dl, {positive: true});
-    if (!diameter.ok || !length.ok) { setLoading(false); return; }
-    setLoading(true);
-    setError(null);
+    if (!diameter.ok || !length.ok) return Promise.resolve();
     if (diameter.value != null) p.set("diameter", diameter.value);
     if (length.value != null) p.set("length", length.value);
-    try {
-      const next = await get("/api/plant/machines?" + p);
-      if (request === pending.current) setData(next);
-    } catch (e) {
-      if (request === pending.current) setError({message: e.message, offset: 0});
-    } finally {
-      if (request === pending.current) setLoading(false);
-    }
+    return get("/api/plant/machines?" + p).then(setData).catch(e => toast(e.message, true));
   };
-  useEffect(() => { load(); return () => { ++pending.current; }; }, [dq, section, kind, cnc, working, dd, dl]);
+  useEffect(() => { load(); }, [dq, section, kind, cnc, working, dd, dl]);
   useEffect(() => { searchRef.current?.focus(); }, []);
   const changed = () => { load(); onChanged(); };
   const meta = () => get("/api/plant/machines?limit=1").then(r => setData(x => x && {...x, meta: r.meta})).catch(() => {});
@@ -330,51 +231,40 @@ export function MachinesView({toast, onChanged, onOpenSource}) {
   const undo = async () => { try { await post("/api/plant/machines/undo"); toast("Последнее изменение отменено."); changed(); } catch (e) { toast(e.message, true); } };
   const toggle = async m => { try { replace(await patch(`/api/plant/machines/${m.key}`, {available: !m.available})); } catch (e) { toast(e.message, true); } };
 
-  const clearFilters = () => { setQ(""); setSection(""); setKind(""); setCnc(false); setWorking(false); setDia(""); setLen(""); };
-  return <div className="work-section work-catalog">
-    <CatalogHeader title="Оборудование предприятия" source={data?.meta?.source} edited={data?.meta?.edited}
-      fallback="Параметры, наличие и рабочее пространство станков"/>
-    <section className="card work-panel catalog-controls" aria-label="Поиск и управление оборудованием">
-      <div className="catalog-controls-top">
-        <CatalogSearch name="Поиск станка" value={q} onChange={setQ} inputRef={searchRef} placeholder="Модель или название: 16К20, шлиф, OKUMA"/>
-        <button className="btn primary" type="button" onClick={() => setEdit({})}><Icon name="plus"/>Добавить станок</button>
-      </div>
-      <div className="catalog-filters">
-        <div className="catalog-actions" role="group" aria-label="Участок и обработка">
-          <select className="inp" aria-label="Участок" value={section} onChange={e => setSection(e.target.value)}>
-            <option value="">Все участки</option>{data?.sections.map(s => <option key={s}>{s}</option>)}</select>
-          <select className="inp" aria-label="Вид обработки" value={kind} onChange={e => setKind(e.target.value)}>
-            <option value="">Любой вид обработки</option>{data && Object.entries(data.kinds).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
-        </div>
-        <div className="chips" role="group" aria-label="Дополнительные фильтры">
-          <button type="button" className={"chip" + (cnc ? " on" : "")} aria-pressed={cnc} onClick={() => setCnc(v => !v)}>Только ЧПУ</button>
-          <button type="button" className={"chip" + (working ? " on" : "")} aria-pressed={working} onClick={() => setWorking(v => !v)}>Только в работе</button>
-        </div>
-        <div className="catalog-fit" role="group" aria-label="Фильтр по габаритам детали">
-          <span className="work-secondary">Габариты детали</span>
-          <input className="inp num" inputMode="decimal" aria-label="Диаметр детали, мм" placeholder="Ø, мм" value={dia} onChange={e => setDia(e.target.value)}/>
-          <input className="inp num" inputMode="decimal" aria-label="Длина детали, мм" placeholder="Длина, мм" value={len} onChange={e => setLen(e.target.value)}/>
-        </div>
-      </div>
-      {(!readNumberEntry(dia, {positive: true}).ok || !readNumberEntry(len, {positive: true}).ok) &&
-        <p className="work-feedback" role="alert">Введите положительные габариты. Новый фильтр не применён.</p>}
-      <details className="catalog-management">
-        <summary>Управление оборудованием</summary>
-        <div className="catalog-actions">
-          <button className="btn" type="button" onClick={undo}><Icon name="undo"/>Отменить последнее</button>
-          <button className="btn" type="button" onClick={() => setAsk({text: "Вернуть весь справочник оборудования как в файле? Все правки будут отменены.", yes: "Вернуть как в файле",
-            go: async () => { await post("/api/plant/machines/reset"); toast("Справочник возвращён к файлу."); changed(); }})}>Вернуть всё как в файле</button>
-        </div>
-      </details>
-      {data?.shared_catalog && <a className="btn catalog-source" href={API + "/plant/shared-equipment.pdf"} target="_blank" rel="noreferrer">
-        <Icon name="pdf"/>Общий каталог PDF</a>}
-    </section>
+  return <div className="page wide">
+    <div className="part-head"><h1>Оборудование предприятия</h1>
+      <span className="sub">{data?.meta?.source} · изменено в программе: {data?.meta?.edited ?? 0}</span></div>
+    <div className="toolbar">
+      <label className="search"><Icon name="search"/><span className="sr">Поиск станка</span>
+        <input ref={searchRef} value={q} onChange={e => setQ(e.target.value)} placeholder="Модель или название: 16К20, шлиф, OKUMA"/>
+        {q && <button className="btn small ghost" type="button" aria-label="Очистить поиск" onClick={() => setQ("")}><Icon name="x"/></button>}
+      </label>
+      {data && <span className="count">Найдено <b>{data.found}</b> из {data.total}</span>}
+      <span style={{flex: 1}}/>
+      <button className="btn" type="button" onClick={undo}><Icon name="undo"/>Отменить последнее</button>
+      <button className="btn" type="button" onClick={() => setAsk({text: "Вернуть весь справочник оборудования как в файле? Все правки будут отменены.", yes: "Вернуть как в файле",
+        go: async () => { await post("/api/plant/machines/reset"); toast("Справочник возвращён к файлу."); changed(); }})}>Вернуть всё как в файле</button>
+        {data?.shared_catalog && <a className="btn" href={API + "/plant/shared-equipment.pdf"} target="_blank" rel="noreferrer">
+          <Icon name="pdf"/>Общий каталог PDF</a>}
+      <button className="btn primary" type="button" onClick={() => setEdit({})}><Icon name="plus"/>Добавить станок</button>
+    </div>
+    <div className="toolbar">
+      <select className="inp" style={{maxWidth: 280}} aria-label="Участок" value={section} onChange={e => setSection(e.target.value)}>
+        <option value="">Все участки</option>{data?.sections.map(s => <option key={s}>{s}</option>)}</select>
+      <select className="inp" style={{maxWidth: 240}} aria-label="Вид обработки" value={kind} onChange={e => setKind(e.target.value)}>
+        <option value="">Любой вид обработки</option>{data && Object.entries(data.kinds).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+      <button type="button" className={"chip" + (cnc ? " on" : "")} aria-pressed={cnc} onClick={() => setCnc(v => !v)}>Только ЧПУ</button>
+      <button type="button" className={"chip" + (working ? " on" : "")} aria-pressed={working} onClick={() => setWorking(v => !v)}>Только в работе</button>
+      <span className="count" style={{marginLeft: 8}}>Поместится деталь:</span>
+      <input className="inp num" style={{width: 96}} aria-label="Диаметр детали, мм" placeholder="Ø, мм" value={dia} onChange={e => setDia(e.target.value)}/>
+      <input className="inp num" style={{width: 110}} aria-label="Длина детали, мм" placeholder="длина, мм" value={len} onChange={e => setLen(e.target.value)}/>
+    </div>
     {edit && <MachineForm m={edit} kinds={data?.kinds || {}} sections={data?.sections || []} toast={toast}
       onClose={() => setEdit(null)} onSaved={m => { setEdit(null); m ? replace(m) : changed(); }}/>}
-    <CatalogResults data={data} loading={loading} error={error} retry={load} name="Оборудование"
-      empty="Добавьте станок вручную или загрузите каталог в файлы проекта."
-      emptyFiltered="Станков с такими условиями нет. Попробуйте другую модель или уберите часть фильтров." clearFilters={clearFilters}>
-    {data && <table className="tbl catalog-machines">
+    {(!readNumberEntry(dia, {positive: true}).ok || !readNumberEntry(len, {positive: true}).ok) &&
+      <p className="reason" role="alert">Введите положительные габариты. Новый фильтр не применён.</p>}
+    {data && data.items.length === 0 && <div className="empty-state"><p>Станков с такими условиями нет.</p></div>}
+    {data && data.items.length > 0 && <table className="tbl">
       <thead><tr><th>Модель</th><th>Наименование</th><th>Участок</th><th>Рабочее пространство</th><th className="numc">Кол-во</th><th>Состояние</th><th/></tr></thead>
       <tbody>{data.items.map(m => <tr key={m.key} className={(m.edited || m.added ? "edited " : "") + (!m.available ? "off" : "")}>
         <td className="mono">{m.model}{m.cnc && <div className="tag">ЧПУ {m.cnc}</div>}</td>
@@ -391,15 +281,14 @@ export function MachinesView({toast, onChanged, onOpenSource}) {
         <td><div className="rowbtns" style={{flexWrap: "nowrap"}}>
           <button className="btn small" type="button" onClick={() => setEdit(m)}><Icon name="edit"/>Изменить</button>
           {m.source?.file && <button className="btn small ghost" type="button" aria-label="Открыть источник" title={m.source.section}
-            data-pdf-return={"machine:" + m.key} onClick={e => onOpenSource({file: m.source.file, page: m.source.page || 1}, e.currentTarget)}><Icon name="pdf"/></button>}
+            onClick={() => onOpenSource({file: m.source.file, page: m.source.page || 1})}><Icon name="pdf"/></button>}
           <button className="btn small ghost danger" type="button" aria-label={"Удалить " + m.model}
             onClick={() => setAsk({text: `Удалить станок ${m.model} из справочника? Отменить можно кнопкой «Отменить последнее».`, yes: "Удалить",
               go: async () => { await del(`/api/plant/machines/${m.key}`); changed(); }})}><Icon name="trash"/></button>
         </div></td>
       </tr>)}</tbody>
     </table>}
-    </CatalogResults>
-    {ask && <CatalogConfirm text={ask.text} yes={ask.yes} onYes={() => ask.go().catch(e => toast(e.message, true))} onClose={() => setAsk(null)}/>}
+    {ask && <Confirm text={ask.text} yes={ask.yes} onYes={() => ask.go().catch(e => toast(e.message, true))} onClose={() => setAsk(null)}/>}
   </div>;
 }
 

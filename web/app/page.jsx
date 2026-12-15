@@ -91,7 +91,6 @@ export default function Page() {
   const [calculationVersion, setCalculationVersion] = useState(0);
   const [focus, setFocus] = useState(null);
   const mainScroll = useRef(null);
-  const [pdfReturn, setPdfReturn] = useState(null);
   const [sideOpen, setSideOpen] = useState(false);
   const [compact, setCompact] = useState(false);
   const mobileMenu = useRef(null);
@@ -248,7 +247,7 @@ export default function Page() {
     setFocus(field);
   });
   const openPart = p => openStep(p.id, (p.steps.find(x => x.state !== "confirmed") || p.steps[7]).n);
-  const openSource = (s, trigger) => {
+  const openSource = s => {
     if (s.shared_catalog) {
       window.open("/backend/plant/shared-equipment.pdf#page=" + (Number(s.page) || 1), "_blank", "noopener");
       return;
@@ -256,51 +255,8 @@ export default function Page() {
     const f = ov?.files.find(x => x.name === s.file);
     const id = s.file_id || f?.id;
     if (!id) { toast("Файл источника не найден в проекте.", true); return; }
-    const returnTo = {top: mainScroll.current?.scrollTop ?? 0, field: trigger?.closest("[id^='f-']")?.id,
-      target: trigger?.dataset.pdfReturn, type: view?.type};
-    go({type: "drawing", part: id, file: s.file, page: s.page || 1, excerpt: s.excerpt, warnings: s.warnings, back: view, returnTo});
+    go({type: "drawing", part: id, file: s.file, page: s.page || 1, excerpt: s.excerpt, warnings: s.warnings, back: view});
   };
-  const returnFromPdf = () => go(view.back, () => setPdfReturn({...view.returnTo, transition: transitionId.current}));
-  useEffect(() => {
-    const host = mainScroll.current;
-    if (!pdfReturn || !host || view?.type !== pdfReturn.type) return;
-    let frame = 0, timer;
-    const finish = () => {
-      observer.disconnect();
-      cancelAnimationFrame(frame);
-      clearTimeout(timer);
-      host.removeEventListener("pointerdown", finish, true);
-      host.removeEventListener("wheel", finish, true);
-      host.removeEventListener("keydown", finish, true);
-    };
-    const restore = () => {
-      if (pdfReturn.transition !== transitionId.current) { finish(); return; }
-      const root = pdfReturn.field ? host.querySelector("#" + CSS.escape(pdfReturn.field)) : host;
-      const target = pdfReturn.target && root && [...root.querySelectorAll("[data-pdf-return]")].find(el => el.dataset.pdfReturn === pdfReturn.target);
-      const ready = pdfReturn.target ? target
-        : pdfReturn.type === "step" ? host.querySelector(".wiz")
-        : pdfReturn.type === "files" ? host.querySelector(".work-file-list") : host.firstElementChild;
-      if (!ready) return;
-      observer.disconnect();
-      // Wait until the detail's responsive disclosure and layout are mounted.
-      frame = requestAnimationFrame(() => {
-        if (pdfReturn.transition === transitionId.current && (!target || target.isConnected)) {
-          const disclosure = target?.closest("details");
-          if (disclosure) disclosure.open = true;
-          target?.focus({preventScroll: true});
-          host.scrollTop = pdfReturn.top;
-        }
-        finish();
-      });
-    };
-    const schedule = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; restore(); }); };
-    const observer = new MutationObserver(schedule);
-    observer.observe(host, {childList: true, subtree: true});
-    for (const event of ["pointerdown", "wheel", "keydown"]) host.addEventListener(event, finish, true);
-    timer = setTimeout(finish, 4000);
-    schedule();
-    return finish;
-  }, [pdfReturn, view]);
   const runAll = async () => {
     if (batchRunning.current || !pid) return;
     batchRunning.current = true;
@@ -363,9 +319,9 @@ export default function Page() {
 
   const body = () => {
     switch (view?.type) {
-      case "overview": return <Overview ov={ov} running={running} onRunAll={runAll} onOpenStep={openStep}
-        onProblems={() => go({type: "problems"})} onGo={(type, field) => go({type, field})}/>;
-      case "problems": return <ProblemsView ov={ov} onOpenStep={openStep} onGo={(type, field) => go({type, field})}/>;
+      case "overview": return <Overview ov={ov} running={running} onRunAll={runAll} onOpenPart={openPart} onOpenStep={openStep}
+        onProblems={() => go({type: "problems"})} onGo={type => go({type})}/>;
+      case "problems": return <ProblemsView ov={ov} onOpenStep={openStep} onTask={() => go({type: "task"})}/>;
       case "step": return <StepView key={[pid, view.part, view.n, draftEpoch].join(":")} pid={pid} part={view.part} n={view.n} focus={focus} setDirty={setDirty} hasDirty={hasDirty} trackSave={trackSave} toast={toast}
         parts={ov.parts} onPart={openPart} calculationVersion={calculationVersion} batchRunning={running}
         onGo={(n, field) => n === "release" ? go({type: "release"}) : openStep(view.part, n, field)}
@@ -381,13 +337,13 @@ export default function Page() {
         onCatalogFiles={() => go({type: "files"})} refreshOverview={() => refresh()}/>;
       case "stock": return <StockView toast={toast} onChanged={() => refresh()}/>;
       case "machines": return <MachinesView toast={toast} onChanged={() => refresh()} onOpenSource={openSource}/>;
-      case "task": return <TaskView key={`${pid}:${draftEpoch}`} ov={ov} toast={toast} trackSave={trackSave} setDirty={setDirty} focusBatch={view.field === "batch"} onFiles={() => go({type: "files"})}
+      case "task": return <TaskView key={`${pid}:${draftEpoch}`} ov={ov} toast={toast} trackSave={trackSave} setDirty={setDirty}
         onSaveBatch={batch => selection.current.update(pid, id => patch(`/api/ws/projects/${id}`, {batch}), setOv, {mutation: true})}/>;
-      case "files": return <FilesView key={pid} ov={ov} toast={toast} onChanged={() => refresh()}
-        onOpen={(f, warnings, trigger) => openSource({file: f.name, file_id: f.id, warnings}, trigger)}/>;
-      case "release": return <ReleaseView ov={ov} onProblems={() => go({type: "problems"})}/>;
+      case "files": return <FilesView ov={ov} toast={toast} onChanged={() => refresh()}
+        onOpen={(f, warnings) => openSource({file: f.name, file_id: f.id, warnings})}/>;
+      case "release": return <ReleaseView ov={ov}/>;
       case "norms": return <NormsView/>;
-      case "drawing": return <DrawingView tab={view} pid={pid} warnings={view.warnings ?? ov.warnings} onBack={view.back ? returnFromPdf : null}/>;
+      case "drawing": return <DrawingView tab={view} pid={pid} warnings={view.warnings ?? ov.warnings} onBack={view.back ? () => go(view.back) : null}/>;
       default: return null;
     }
   };
@@ -410,6 +366,9 @@ export default function Page() {
       <div className="side-project">
         <button type="button" className="pswitch" onClick={leaveProject} aria-label="Все проекты" title="Все проекты">
           <span className="lbl"><small>Проект</small>{ov.project.name}</span><Icon name="menu"/></button>
+        <button className="btn run" type="button" disabled={running || !ov.parts.length} onClick={runAll}
+          title="Рассчитать черновики по всем деталям" aria-label={running ? "Считаю…" : "Рассчитать черновики по всем деталям"}>
+          {running ? <span className="spin" aria-hidden="true"/> : <Icon name="play"/>}<span>{running ? "Считаю…" : "Рассчитать все черновики"}</span></button>
       </div>
       <nav className="side-nav" id="project-menu" aria-label="Разделы проекта">
         {nav("overview", "home", "Обзор проекта")}

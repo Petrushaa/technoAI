@@ -5,7 +5,7 @@ from hashlib import sha256
 
 from fastapi import APIRouter, File, Form, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
-from pydantic import BaseModel, Field, StrictBool
+from pydantic import BaseModel, Field, StrictBool, field_validator
 
 from .workspace import Workspace, STEPS, UPLOAD_LIMIT
 
@@ -62,6 +62,13 @@ class Params(BaseModel):
 class FieldValue(BaseModel):
     field: str = Field(max_length=80)
     value: str | float | int | None = None
+
+    @field_validator("value", mode="before")
+    @classmethod
+    def reject_boolean(cls, value):
+        if isinstance(value, bool):
+            raise ValueError("Укажите значение поля, логический флаг недопустим.")
+        return value
     note: str | None = Field(default=None, max_length=400)
 
 

@@ -17,8 +17,10 @@ def _src(f):
     return " · ".join(dict.fromkeys(x for x in items if x))
 
 
-def _status(f):
-    if f.get("recheck") or f.get("plant_issue"):
+def _status(f, stale=False):
+    if not f or f.get("value") in (None, ""):
+        return "нет данных" if not f or f.get("status") != "skipped" else STATUS["skipped"]
+    if f.get("recheck") or f.get("plant_issue") or (f.get("status") == "confirmed" and (stale or f.get("provisional"))):
         return "требует повторной сверки"
     if f.get("title_cell") and f["status"] == "auto":
         return "На сверку"
@@ -51,8 +53,8 @@ def summary_workbook(ws, pid):
             machine = machines.get((f3.get(f"{o}:choice") or {}).get("value"), {})
             rows.append([part["title"], op["number"], op["title"], machine.get("model") or "", g("to"), g("tv"), g("a"),
                          g("tsht"), g("tpz"), g("tshtk"),
-                         STATUS.get((f8.get(f"{o}:tsht") or {}).get("status"), "не посчитано"),
-                         STATUS.get((f8.get(f"{o}:tpz") or {}).get("status"), "не посчитано")])
+                         _status(f8.get(f"{o}:tsht"), part["steps"][7]["state"] == "recheck"),
+                         _status(f8.get(f"{o}:tpz"), part["steps"][7]["state"] == "recheck")])
     coverage = [["Деталь", "Добавлено операций", "Сверено Тшт и Тпз", "Сверено этапов из 8", "Покрытие"]]
     for part in ov["parts"]:
         coverage.append([part["title"], part["ops"], part["confirmed_ops"], part["done"],
@@ -86,7 +88,7 @@ def part_workbook(ws, pid, part):
                      f.get("geometry_note") if f.get("title_cell") else None,
                      "Сохранено в истории: " + f["thread_history"]["label"] if f.get("thread_history") else None,
                      *(selected.get("constraints") or [])]
-            rows.append([f["label"], val, f.get("unit") or "", _status(f), f.get("was"),
+            rows.append([f["label"], val, f.get("unit") or "", _status(f, v["step"]["state"] == "recheck"), f.get("was"),
                          _src(f), f.get("formula") or "", " · ".join(n for n in notes if n)])
         sheets.append((f"{n} {title_}"[:31], rows))
     return xlsx(sheets)

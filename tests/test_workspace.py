@@ -163,6 +163,116 @@ def test_threads_matched_to_taps_and_agent_limited_to_candidates(client):
     assert client.post(f"{u}/3/agent-reply", json={"reply": "не json"}).status_code == 422
 
 @needs_kit
+def test_unknown_nitriding_stays_open_in_saved_project_and_export(client):
+    from io import BytesIO
+    from zipfile import ZipFile
+    from xml.etree import ElementTree as ET
+    project = client.post("/api/ws/projects", json={}).json()
+    pid = project["project"]["id"]
+    part = next(p["id"] for p in project["parts"] if p["title"] == "Вал 1")
+    root = f"/api/ws/projects/{pid}"
+    base = f"{root}/parts/{part}"
+    path = base + "/steps/1"
+    assert client.post(base + "/run").is_success
+    ws = workspace_api.WS
+
+    def check_open():
+        view = client.get(path).json()
+        depth = next(f for f in view["fields"] if f["id"] == "nitriding")
+        assert depth["kind"] == "number" and depth["required"] and depth["value"] is None
+        assert depth["status"] != "confirmed" and view["step"]["state"] != "confirmed"
+        assert any(p["part"] == part and p["field"] == "nitriding" for p in client.get(root).json()["problems"])
+        with ZipFile(BytesIO(client.get(base + "/export.xlsx").content)) as book:
+            xml = ET.fromstring(book.read("xl/worksheets/sheet2.xml"))
+            row = next(r for r in xml.iterfind(".//{*}row") if "Глубина азотирования" in "".join(r.itertext()))
+            assert "нет данных" in "".join(row.itertext()) or "оставлено пустым" in "".join(row.itertext())
+            assert "глубина ?" not in "".join(row.itertext())
+
+    assert client.post(path + "/confirm", json={}).is_success
+    check_open()
+    state = ws.state(pid, part)
+    state["steps"]["1"]["fields"]["nitriding"].update(kind="text", value="глубина ? мм", required=False, status="confirmed")
+    ws.save(pid, part, state)
+    check_open()
+    for bad in ("?", "0", "NaN", "inf", "глубина ? мм", -1, True):
+        assert client.post(path + "/value", json={"field":"nitriding", "value":bad}).status_code == 422
+    assert client.post(path + "/skip", json={"field":"nitriding", "reason":""}).is_success
+    assert client.post(path + "/confirm", json={"fields":["nitriding"]}).is_success
+    check_open()
+    # Test input only, never inferred from the original drawing.
+    assert client.post(path + "/value", json={"field": "nitriding", "value": "0,123"}).is_success
+    assert client.post(path + "/confirm", json={"fields": ["nitriding"]}).is_success
+    assert ws.state(pid, part)["steps"]["1"]["fields"]["nitriding"]["status"] == "confirmed"
+    assert client.post(path + "/value", json={"field": "nitriding", "value": " "}).is_success
+    check_open()
+    heat = ws.state(pid, part)["steps"]["7"]["fields"]["heat:line"]
+    assert heat["provisional"] and heat["status"] != "confirmed"
+    assert any(t["field"] == "nitriding" for t in heat["blocker_targets"])
+
+
+@needs_kit
+def test_thread_modes_roundtrip_route_and_legacy_history(client):
+    from io import BytesIO
+    from zipfile import ZipFile
+    from backend.workspace import field
+
+    project = client.post("/api/ws/projects", json={}).json()
+    pid = project["project"]["id"]
+    part = next(p["id"] for p in project["parts"] if p["title"] == "Вал 1")
+    base = f"/api/ws/projects/{pid}/parts/{part}"
+    assert client.post(base + "/run").is_success
+    path = base + "/steps/6"
+
+    def read():
+        return {f["id"]: f for f in client.get(path).json()["fields"]}
+
+    def write(fid, value):
+        assert client.post(path + "/value", json={"field": fid, "value": value, "note": "только тест"}).is_success
+
+    modes = read()
+    tools = [f for f in client.get(base + "/steps/5").json()["fields"] if f.get("thread_role") == "cut"]
+    assert len(tools) > 1 and "thread:d" not in modes
+    for tool in tools:
+        group = [f for f in modes.values() if f.get("tool_field") == tool["id"]]
+        assert len(group) == 9
+        assert all(f["thread_transition"] == tool["thread_transition"] for f in group)
+        if not tool["thread_transition"]["pitch"]:
+            assert next(f for f in group if f["id"].endswith(":pitch"))["value"] is None
+    a, b = [t["id"].removesuffix("-cut:choice") for t in tools[:2]]
+    for prefix, speed, depth in ((a, 311, 7), (b, 577, 11)):
+        write(prefix + ":n", speed)
+        write(prefix + ":depth", depth)
+    assert client.post(path + "/confirm", json={"fields": [a + ":n", b + ":n"]}).is_success
+    write(a + ":n", 312)
+    assert client.post(path + "/compute").is_success
+    modes = read()
+    assert modes[a + ":n"]["status"] != "confirmed" and modes[b + ":n"]["status"] == "confirmed"
+    assert modes[a + ":n"]["n_actual"] == 312 and modes[b + ":n"]["n_actual"] == 577
+    route = next(f for f in client.get(base + "/steps/7").json()["fields"] if f["id"] == "thread:line")
+    with ZipFile(BytesIO(client.get(base + "/export.xlsx").content)) as book:
+        six = book.read("xl/worksheets/sheet7.xml").decode()
+        seven = book.read("xl/worksheets/sheet8.xml").decode()
+        for prefix, rpm, depth in ((a, 312, 7), (b, 577, 11)):
+            label = modes[prefix + ":n"]["thread_transition"]["label"]
+            line = next(m for m in route["parts"]["modes"] if m.startswith(label + " —"))
+            assert f"n={rpm}" in line and f"глубина резьбы={depth}" in line
+            assert label in six and str(rpm) in six and line in seven
+
+    ws = workspace_api.WS
+    st = ws.state(pid, part)
+    old = {k: v for k, v in st["steps"]["6"]["fields"].items() if v["op"] != "thread"}
+    old["thread:d"] = field("thread:d", "D", 13, "мм", status="confirmed", op="thread")
+    st["steps"]["6"].update(fields=old, order=list(old))
+    ws.save(pid, part, st)
+    modes = read()
+    assert "thread:d" not in modes and modes[a + ":d"]["value"] is None
+    assert "d=13" in modes[a + ":pitch"]["thread_note"]
+    assert client.post(path + "/compute").is_success
+    assert ws.state(pid, part)["steps"]["6"]["legacy_modes"]["thread:d"]["value"] == 13
+    assert next(f for f in client.get(base + "/steps/8").json()["fields"] if f["id"] == "thread:to")["value"] is None
+
+
+@needs_kit
 def test_actual_spindle_speed_survives_recalculation(client):
     project = client.post("/api/ws/projects", json={"name":"RPM QA"}).json()
     root = "/api/ws/projects/" + project["project"]["id"]

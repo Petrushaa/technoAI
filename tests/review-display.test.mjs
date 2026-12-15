@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
+test("unknown and stale depth readings never display approval", () => {
+  for (const value of [null, "", " ", "глубина ? мм", "?", NaN, 0, -1]) {
+    assert.equal(status({status:"confirmed", id:"nitriding", value}, "confirmed").text, "Нет данных");
+  }
+});
 import {fieldDisplayStatus as status, noOpenProblemsText, routeDisplayText} from "../web/app/ws/review-display.mjs";
 
 test("no open questions does not imply review completion, and reports all parts", () => {

@@ -6,7 +6,7 @@ import {readNumberEntry} from "./number-entry.mjs";
 import {useDraftInput} from "./use-draft-input.mjs";
 import {routeKindChanges} from "./route-edits.mjs";
 import {confirmationDestination} from "./stage-navigation.mjs";
-import {fieldDisplayStatus, routeDisplayText} from "./review-display.mjs";
+import {fieldDisplayStatus, hasReading, routeDisplayText} from "./review-display.mjs";
 import StepQuestion from "./step-question";
 import Icon, {Status} from "./icons";
 import {get, post, put, STEP_VERB, STEP_HINT, fmt} from "../api.mjs";
@@ -66,7 +66,7 @@ function NumberInput({f, onSave, setDirty}) {
   const mark = value => { setInputError(""); draft.edit(value); };
   const save = () => {
     const sent = draft.current();
-    const positive = ["blank_d", "blank_l", "part_d", "part_l", "mass_density"].includes(f.id) || /:(d|l|i|s|v|n)$/.test(f.id);
+    const positive = ["mass", "nitriding", "blank_d", "blank_l", "part_d", "part_l", "mass_density"].includes(f.id) || /:(d|l|i|s|v|n|t|pitch|depth)$/.test(f.id);
     const integer = /:i$/.test(f.id);
     const parsed = f.kind === "number" ? readNumberEntry(sent, {positive, integer}) : {ok: true, value: sent === "" ? null : sent};
     if (!parsed.ok) {
@@ -99,7 +99,7 @@ function NumberInput({f, onSave, setDirty}) {
         onClick={() => { mark(""); save(); }}>Очистить для пересчёта</button>
     </div>;
   }
-  return <><input className={"inp " + (isNum ? "num" : "text") + (v === "" ? " empty" : "")} aria-label={"n_actual" in f ? f.label.slice(0, 3) + " Фактические обороты n" : f.label}
+  return <><input className={"inp " + (isNum ? "num" : "text") + (v === "" ? " empty" : "")} aria-label={"n_actual" in f ? [f.label.slice(0, 3), f.thread_transition?.label, "Фактические обороты n"].filter(Boolean).join(" ") : f.label}
     inputMode={isNum ? "decimal" : undefined} value={v}
     placeholder={"n_actual" in f ? "Введите обороты" : isNum ? "—" : "Не задано"}
     aria-invalid={inputError ? true : undefined} onChange={e => mark(e.target.value)}
@@ -151,8 +151,8 @@ function FieldRow({f, act, onOpen, setDirty, flash, stepState}) {
   const ref = useRef(null);
   useEffect(() => { if (flash && ref.current) focusReviewField(ref.current); }, [flash]);
   const ro = f.editable === false || READONLY.test(f.id);
-  const canConfirm = !f.context_only && f.value != null && f.value !== "" && ["auto", "edited", "agent"].includes(f.status) && f.editable !== false && !f.provisional;
-  const empty = f.value == null || f.value === "";
+  const empty = !hasReading(f);
+  const canConfirm = !f.context_only && !empty && ["auto", "edited", "agent"].includes(f.status) && f.editable !== false && !f.provisional;
   const label = f.thread_transition || f.thread_legacy ? f.label.replace(/^\d{3}\s/, "") : f.kind === "machine" ? "Станок" : f.kind === "tool" ? "Инструмент" : /:line$/.test(f.id) ? "Операция в маршруте"
     : "n_actual" in f ? "Фактические обороты n" : f.op ? f.label.replace(/^\d{3}\s/, "") : f.label;
   return <div className={"frow" + (flash ? " flash" : "")} id={"f-" + f.id} ref={ref} tabIndex={-1}>
@@ -505,7 +505,7 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, capt
   };
   const blocked = stale ? [] : n === 6 ? view.fields
     .filter(f => "n_actual" in f && f.n_actual == null)
-    .map(f => ({op: f.op, step: 6, field: f.id, text: "Укажите фактические обороты"}))
+    .map(f => ({op: f.op, step: 6, field: f.id, text: (f.thread_transition ? f.thread_transition.label + " · " : "") + "Укажите фактические обороты"}))
     : n === 7 ? view.fields.flatMap(f => (f.blocker_targets || []).map(x => ({...x, op: f.op}))) : [];
   const noOps = n >= 2 && !view.operations.length;
   const hasBlockers = blocked.length > 0 || s.state === "questions" ||
@@ -534,7 +534,7 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, capt
   const opInfo = Object.fromEntries(view.operations.map(o => [o.id, o]));
   const facts = view.part.facts || {};
   const steps = view.part_steps || [];
-  const empty = view.fields.filter(f => (f.value == null || f.value === "") && f.required && f.status !== "skipped").length;
+  const empty = view.fields.filter(f => !hasReading(f) && f.required && (f.kind === "number" || f.status !== "skipped")).length;
   const pending = view.fields.filter(f => !f.context_only && ["auto", "edited", "agent"].includes(f.status) && f.value != null && f.value !== "").length;
 
   const goToField = id => {

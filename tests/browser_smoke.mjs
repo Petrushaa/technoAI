@@ -89,14 +89,42 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
     await eventually(()=>runJS("document.querySelector('.start-top img.brand-mark')?.naturalWidth===48"));
     assert.equal(await runJS("document.querySelector('link[rel=icon]')?.getAttribute('href')"),"/technoai-mark.svg");
     assert.equal(await visible("Открыть комплект задания"),false);
-    assert.equal(await runJS("document.querySelector('.start-create button').disabled"),true);
+    const get=async path=>{
+      const response=await fetch(appUrl+"backend/"+path,{signal:AbortSignal.timeout(6000)});
+      assert.ok(response.ok,path+" response "+response.status);
+      return response.json();
+    };
+    const createDisabled=()=>runJS("[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Создать проект')?.disabled");
+    const name="Проверка загрузки проекта";
+    const nameSelector=await runJS("(()=>{const label=[...document.querySelectorAll('label')].find(l=>l.textContent.trim()==='Название проекта');return label?.control?.id?'#'+CSS.escape(label.control.id):null})()");
+    assert.ok(nameSelector,"A labelled project-name input is required");
+    assert.equal(await typeInto(nameSelector,name),true);
+    assert.equal(await createDisabled(),true);
     const {root}=await call("DOM.getDocument");
     const {nodeId}=await call("DOM.querySelector",{nodeId:root.nodeId,selector:"input[type=file]"});
     assert.ok(nodeId,"No file input on the start screen");
+    await runJS("document.querySelector('input[type=file]').addEventListener('change',e=>{window.qaPickedFile=e.target.files[0]},{capture:true,once:true})");
     await call("DOM.setFileInputFiles",{nodeId,files:[fixture]});
     await eventually(()=>visible(DEMO_PDF));
+    assert.equal(await createDisabled(),false);
+    assert.ok(await runJS("(name=>{const b=[...document.querySelectorAll('button')].find(b=>b.getAttribute('aria-label')==='Убрать '+name);if(!b)return false;b.click();return true})("+JSON.stringify(DEMO_PDF)+")"));
+    await eventually(async()=>await createDisabled()===true);
+    assert.equal(await visible(DEMO_PDF),false);
+    assert.ok(await runJS("(()=>{const zone=document.querySelector('input[type=file]').closest('.drop');if(!zone||!window.qaPickedFile)return false;const dataTransfer=new DataTransfer();dataTransfer.items.add(window.qaPickedFile);delete window.qaPickedFile;zone.dispatchEvent(new DragEvent('dragover',{dataTransfer,bubbles:true,cancelable:true}));zone.dispatchEvent(new DragEvent('drop',{dataTransfer,bubbles:true,cancelable:true}));return true})()"));
+    await eventually(()=>visible(DEMO_PDF));
+    assert.equal(await createDisabled(),false);
+    assert.deepEqual(await get("ws/projects"),[],"Selecting a file must not create a project");
     assert.equal(await clickRole("Создать проект"),true);
     await eventually(()=>visible("Рассчитать черновики по всем деталям"));
+    const created=await get("ws/projects");
+    assert.equal(created.length,1);
+    assert.equal(created[0].name,name);
+    assert.ok(await runJS("(()=>{const b=document.querySelector('button[aria-label=\"Все проекты\"]');if(!b)return false;b.click();return true})()"));
+    await eventually(()=>visible("Мои проекты"));
+    assert.equal(await clickRole(name),true);
+    await eventually(()=>runJS("!!document.querySelector('button[aria-label=\"Все проекты\"]')"));
+    await eventually(()=>visible("Рассчитать черновики по всем деталям"));
+    console.log("START_UPLOAD_OK: disabled, picker, remove, drag/drop, explicit create, name and project list");
 
     // Desktop rail and theme are independent preferences; the mobile menu stays expanded.
     const tap = selector => runJS("(q=>{const el=document.querySelector(q);if(!el)return false;el.click();return true})("+JSON.stringify(selector)+")");
@@ -185,11 +213,6 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
     assert.equal(await clickRole("Рассчитать черновики по всем деталям"),true);
     await eventually(()=>visible("Пересчитать черновики"),60000);
 
-    const get=async path=>{
-      const response=await fetch(appUrl+"backend/"+path,{signal:AbortSignal.timeout(6000)});
-      assert.ok(response.ok,path+" response "+response.status);
-      return response.json();
-    };
     const projects=await get("ws/projects");
     assert.equal(projects.length,1,"Expected one project in a fresh test database");
     const overview=await get("ws/projects/"+encodeURIComponent(projects[0].id));

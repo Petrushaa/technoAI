@@ -363,10 +363,10 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
   await eventually(()=>runJS("document.querySelector('.part-head h1')?.textContent.includes('Оборудование предприятия')"));
   await typeInto(".search input","16к20");
   await eventually(()=>visible("16К20"));
-  for(const theme of ["Светлая","Тёмная"]){
-    await clickRole(theme);
-    const want=theme==="Светлая"?"light":"dark";
-    await eventually(()=>runJS("document.documentElement.dataset.theme==="+JSON.stringify(want)));
+  for(const [label,want] of [["Светлая тема","light"],["Тёмная тема","dark"]]){
+    const scopedButton="([...document.querySelectorAll('.side .theme button')].find(b=>b.getAttribute('aria-label')==="+JSON.stringify(label)+"))";
+    assert.ok(await runJS("(()=>{const b="+scopedButton+";if(!b)return false;b.click();return true})()"),"Missing sidebar theme button: "+label);
+    await eventually(()=>runJS("document.documentElement.dataset.theme==="+JSON.stringify(want)+"&&"+scopedButton+"?.getAttribute('aria-pressed')==='true'"));
   }
   if(browserExceptions.length)throw new Error("Page exceptions: "+browserExceptions.join(" / "));
   console.log("BROWSER_OK: start, project of 4 parts, autopass, stepper 1-8, step 3 proposals and primary button, route reorder/discard, 1440/1100/820 px, stock search, machine search, light/dark themes");

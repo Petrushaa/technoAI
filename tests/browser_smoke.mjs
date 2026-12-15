@@ -79,11 +79,15 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
   }
   const clickRole=(phrase)=>runJS("(t=>{const e=[...document.querySelectorAll('button,a,[role=button]')].find(b=>b.textContent.trim().includes(t)&&!b.disabled);if(!e)return false;e.click();return true;})("+JSON.stringify(phrase)+")");
   const typeInto=(selector,value)=>runJS("((s,v)=>{const el=document.querySelector(s);if(!el)return false;el.focus();Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,v);el.dispatchEvent(new Event('input',{bubbles:true}));return true;})("+JSON.stringify(selector)+","+JSON.stringify(value)+")");
+  const openStage=n=>runJS("(()=>{const picker=document.querySelector('.stage-picker');if(!picker)return false;if(!picker.open)picker.querySelector('summary').click();const button=picker.querySelector('[data-stage=\""+n+"\"]');if(!button)return false;button.click();return true})()");
+  const currentStage=n=>runJS("document.querySelector('.stage-picker [aria-current=step]')?.dataset.stage==='"+n+"'");
   await call("Page.navigate",{url:appUrl});
   await checkLayout(1440,900,"start");
   if(mode==="demo"){
     // Real UI on a fresh profile and empty catalog: upload the bundled synthetic PDF.
     await eventually(()=>visible("Новый проект"));
+    await eventually(()=>runJS("document.querySelector('.start-top img.brand-mark')?.naturalWidth===48"));
+    assert.equal(await runJS("document.querySelector('link[rel=icon]')?.getAttribute('href')"),"/technoai-mark.svg");
     assert.equal(await visible("Открыть комплект задания"),false);
     assert.equal(await runJS("document.querySelector('.start-create button').disabled"),true);
     const {root}=await call("DOM.getDocument");
@@ -93,6 +97,91 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
     await eventually(()=>visible(DEMO_PDF));
     assert.equal(await clickRole("Создать проект"),true);
     await eventually(()=>visible("Рассчитать черновики по всем деталям"));
+
+    // Desktop rail and theme are independent preferences; the mobile menu stays expanded.
+    const tap = selector => runJS("(q=>{const el=document.querySelector(q);if(!el)return false;el.click();return true})("+JSON.stringify(selector)+")");
+    const railWidth = () => runJS("document.querySelector('.side').getBoundingClientRect().width");
+    const markBeforeTheme=()=>runJS("(()=>{const mark=document.querySelector('.side-brand-theme .brand-mark');const theme=document.querySelector('.side-brand-theme .theme');if(!mark||!theme)return false;const a=mark.getBoundingClientRect(),b=theme.getBoundingClientRect();return a.width>0&&a.right<b.left&&Math.abs((a.top+a.bottom)-(b.top+b.bottom))<2})()");
+    assert.equal(await railWidth(),264);
+    assert.equal(await markBeforeTheme(),true);
+    assert.ok(await tap(".side-head .theme button:nth-child(2)"));
+    await eventually(()=>runJS("document.documentElement.dataset.theme==='dark'"));
+    const toggleSpot=()=>runJS("(()=>{const b=document.querySelector('.side-toggle').getBoundingClientRect();return [Math.round(b.left+b.width/2),Math.round(b.top+b.height/2)]})()");
+    const expandedToggle=await toggleSpot();
+    const sidebarEdges=()=>runJS("(()=>{const s=document.querySelector('.side').getBoundingClientRect();return [Math.round(s.left),Math.round(s.right)]})()");
+    const checkExpanded=async()=>{
+      const [left,right]=await sidebarEdges();
+      assert.equal(expandedToggle[0],right-31,"Collapse button should be at the right edge");
+      assert.equal(await runJS("Math.round(document.querySelector('.side .brand-mark').getBoundingClientRect().left)"),left+14,"Logo should be upper left");
+    };
+    await checkExpanded();
+    const clickToggleSpot=async([x,y])=>{
+      await call("Input.dispatchMouseEvent",{type:"mousePressed",x,y,button:"left",clickCount:1});
+      await call("Input.dispatchMouseEvent",{type:"mouseReleased",x,y,button:"left",clickCount:1});
+    };
+    await clickToggleSpot(expandedToggle);
+    await eventually(async()=>await railWidth()===66);
+    const compactToggle=await toggleSpot();
+    assert.deepEqual(compactToggle,[(await sidebarEdges())[0]+31,expandedToggle[1]],"Compact toggle stays above the logo at the same height");
+    assert.equal(await runJS("document.querySelector('.side-toggle').getBoundingClientRect().bottom<document.querySelector('.side .brand-mark').getBoundingClientRect().top"),true);
+    assert.equal(await runJS("document.activeElement===document.querySelector('.side-toggle')"),true);
+    assert.equal(await runJS("getComputedStyle(document.querySelector('.side-head .theme')).display"),"none");
+    assert.equal(await runJS("document.documentElement.dataset.theme"),"dark");
+    await clickToggleSpot(compactToggle);
+    await eventually(async()=>await railWidth()===264);
+    assert.deepEqual(await toggleSpot(),expandedToggle);
+    assert.equal(await runJS("document.querySelector('.side-toggle').getAttribute('aria-expanded')"),"true");
+    assert.equal(await markBeforeTheme(),true);
+    await clickToggleSpot(expandedToggle);
+    await eventually(async()=>await railWidth()===66);
+    await eventually(()=>runJS("document.querySelector('.side-brand-theme img.brand-mark')?.naturalWidth===48"));
+    assert.equal(await runJS("document.querySelector('.side-brand-theme').innerText.trim()"),"");
+    assert.equal(await runJS("document.querySelector('.side-toggle').getAttribute('aria-expanded')"),"false");
+    assert.equal(await runJS("!!document.querySelector('.side .brand, .main > header, .main .cmdk')"),false);
+    assert.ok(await tap(".side-nav .partnav"));
+    await eventually(()=>currentStage(1));
+    assert.equal(await runJS("document.querySelectorAll('.stage-picker .stage-choice').length"),8);
+    assert.ok(await runJS("document.querySelector('.wiz-head').getBoundingClientRect().height <= 70"));
+    assert.equal(await runJS("getComputedStyle(document.querySelector('.wiz-head')).position"),"static");
+    assert.equal(await runJS("(()=>{const s=document.querySelector('.stage-picker summary');s.focus();return document.activeElement===s})()"),true);
+    await call("Input.dispatchKeyEvent",{type:"keyDown",key:"Enter",code:"Enter",windowsVirtualKeyCode:13});
+    await call("Input.dispatchKeyEvent",{type:"keyUp",key:"Enter",code:"Enter",windowsVirtualKeyCode:13});
+    await eventually(()=>runJS("document.querySelector('.stage-picker').open"),5000);
+    await runJS("document.querySelector('.stage-choice').focus()");
+    await call("Input.dispatchKeyEvent",{type:"keyDown",key:"Escape",code:"Escape",windowsVirtualKeyCode:27});
+    await eventually(()=>runJS("!document.querySelector('.stage-picker').open&&document.activeElement===document.querySelector('.stage-picker summary')"));
+    if(!(await openStage(2))) throw new Error("Cannot navigate from stage dropdown");
+    await eventually(()=>currentStage(2));
+    await viewport(1440,320);
+    await eventually(()=>runJS("window.innerHeight===320&&document.querySelector('.view').scrollHeight-document.querySelector('.view').clientHeight>80"));
+    await runJS("document.querySelector('.view').scrollTo({top:270,behavior:'instant'})");
+    await eventually(()=>runJS("document.querySelector('.wiz-head').getBoundingClientRect().bottom<=document.querySelector('.view').getBoundingClientRect().top"),5000);
+    assert.ok(await tap(".stage-footer [data-prev-stage]"));
+    await eventually(()=>currentStage(1));
+    assert.equal(await runJS("document.querySelector('.view').scrollTop"),0);
+    await viewport(1440,900);
+    await eventually(()=>runJS("window.innerHeight===900"));
+    assert.equal(await runJS("!!document.querySelector('.main > header, .main .cmdk')"),false);
+    assert.equal(await sameSize(),true);
+    await call("Page.reload");
+    await eventually(async()=>await railWidth()===66);
+    await eventually(()=>runJS("document.documentElement.dataset.theme==='dark'"));
+    await checkLayout(820,800,"mobile-collapsed-desktop");
+    assert.equal(await railWidth(),0);
+    assert.ok(await tap(".mobile-menu"));
+    await eventually(async()=>await railWidth()>=240);
+    assert.equal(await markBeforeTheme(),true);
+    assert.equal(await runJS("document.activeElement===document.querySelector('.side-head .only-narrow')"),true);
+    assert.ok(await tap(".side .theme button:first-child"));
+    await eventually(()=>runJS("document.documentElement.dataset.theme==='light'"));
+    await runJS("window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
+    await eventually(async()=>await railWidth()===0);
+    assert.equal(await runJS("document.activeElement===document.querySelector('.mobile-menu')"),true);
+    await viewport(1440,900);
+    await eventually(async()=>await railWidth()===66);
+    assert.ok(await tap(".side-toggle"));
+    await eventually(async()=>await railWidth()===264);
+    console.log("SIDEBAR_OK: 264/66 px, opening a part from the rail, persisted theme and width, mobile menu and Escape focus");
     assert.equal(await clickRole("Рассчитать черновики по всем деталям"),true);
     await eventually(()=>visible("Пересчитать черновики"),60000);
 
@@ -116,8 +205,17 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
     await eventually(()=>visible("Пересчитать черновики"));
     await eventually(()=>runJS("!!document.querySelector('.partnav .lbl')"));
     await runJS("document.querySelector('.partnav .lbl').click()");
-    await eventually(()=>runJS("document.querySelectorAll('.stepper li').length===8"));
+    await eventually(()=>runJS("!!document.querySelector('.stage-picker [aria-current=step]')"));
     await checkLayout(820,800,"demo-step");
+    await checkLayout(390,800,"demo-step-phone");
+    assert.ok(await tap(".stage-picker summary"));
+    assert.ok(await runJS("(()=>{const menu=document.querySelector('.stage-menu').getBoundingClientRect();return menu.left>=0&&menu.right<=window.innerWidth&&menu.height>0})()"));
+    if(!(await openStage(8))) throw new Error("Cannot navigate to stage eight");
+    await eventually(()=>currentStage(8));
+    assert.equal(await runJS("document.querySelector('.stage-footer [data-next-stage]').textContent.trim()"),"К сводной");
+    assert.ok(await tap(".stage-footer [data-next-stage]"));
+    await eventually(()=>visible("Выпуск документов"));
+    console.log("STAGE_NAV_OK: compact header scrolls away, eight stages, keyboard Escape, footer navigation and phone fit");
     assert.deepEqual(browserExceptions,[]);
     console.log("BROWSER_OK: empty catalog, PDF upload, persisted project, eight stages, recalculation, XLSX, 1440/820 px");
   } else {
@@ -130,13 +228,13 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
   await eventually(()=>visible("Пересчитать черновики"),60000);
   await eventually(()=>runJS("document.querySelectorAll('.stages .stepper li').length===8&&document.querySelectorAll('.stage-parts .sp-row').length===4"));
   await clickText(".partnav .lbl","Вал 1");
-  await eventually(()=>runJS("document.querySelectorAll('.stepper li').length===8"));
-  await runJS("[...document.querySelectorAll('.stepper button')].find(b=>b.textContent.includes('Оборудование')).click()");
+  await eventually(()=>runJS("document.querySelectorAll('.stage-picker .stage-choice').length===8"));
+  assert.ok(await openStage(3));
   await eventually(()=>visible("Почему выбрала программа"));
   if(!(await visible("Подтвердить этап"))&&!(await visible("Сверить готовые поля")))throw new Error("Primary step button not shown");
-  if(!(await runJS("document.querySelector('.stepper li.cur')?.textContent.includes('Этап 3')")))throw new Error("Current stage not marked");
+  if(!(await currentStage(3)))throw new Error("Current stage not marked");
   await checkLayout(1440,900,"step");
-  await runJS("[...document.querySelectorAll('.stepper button')].find(b=>b.textContent.includes('Этап 2')).click()");
+  assert.ok(await openStage(2));
   await eventually(()=>runJS("document.querySelectorAll('.ops-edit .grip').length>2"));
   if(await runJS("!!document.querySelector('.strip')"))throw new Error("Duplicate step strip is back");
   const pointer=type=>runJS("(()=>{const g=document.querySelectorAll('.ops-edit .grip')[2];g.dispatchEvent(new PointerEvent('"+type+"',{bubbles:true,pointerId:1,button:0,clientX:5,clientY:5}));return true})()");
@@ -150,7 +248,7 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
   await checkLayout(820,800,"step-820");
   await viewport(1440,900);
   // При повторном выборе того же этапа отказ от изменений должен восстановить сохранённый маршрут.
-  await runJS("[...document.querySelectorAll('.stepper button')].find(b=>b.textContent.includes('Этап 2')).click()");
+  assert.ok(await openStage(2));
   await eventually(()=>runJS("!!document.querySelector('dialog[open]')"));
   await clickText("dialog button","Перейти без сохранения");
   await eventually(()=>runJS("JSON.stringify([...document.querySelectorAll('.ops-edit .orow input.text')].map(e=>e.value))==="+JSON.stringify(JSON.stringify(original))));

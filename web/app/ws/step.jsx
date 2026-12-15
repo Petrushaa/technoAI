@@ -384,6 +384,70 @@ export function Stepper({steps, n, onGo, label = "Этапы детали"}) {
   </ol>;
 }
 
+function stageStatusText(step) {
+  if (step.state === "questions") return "Вопросы: " + step.questions;
+  if (step.state === "recheck") return "Сверить заново";
+  if (step.state === "confirmed") return "Сверен";
+  if (step.state === "computed") return "Ждёт сверки";
+  return "Не посчитан";
+}
+
+function StagePicker({steps, n, onGo, disabled}) {
+  const panel = useRef(null);
+  const trigger = useRef(null);
+  useEffect(() => {
+    const dismiss = e => {
+      if (panel.current?.open && !panel.current.contains(e.target)) panel.current.open = false;
+    };
+    document.addEventListener("pointerdown", dismiss);
+    return () => document.removeEventListener("pointerdown", dismiss);
+  }, []);
+  useEffect(() => {
+    if (disabled && panel.current) panel.current.open = false;
+  }, [disabled]);
+  return <details className="stage-picker" ref={panel} onBlur={e => {
+    if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
+  }} onKeyDown={e => {
+    if (e.key !== "Escape" || !e.currentTarget.open) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget.open = false;
+    trigger.current?.focus();
+  }}>
+    <summary ref={trigger} title="Все этапы детали" aria-disabled={disabled || undefined}
+      onClick={e => { if (disabled) e.preventDefault(); }}
+      onKeyDown={e => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        e.preventDefault();
+        if (!disabled && !e.repeat && panel.current) panel.current.open = !panel.current.open;
+      }}>
+      <span className="stage-number">{n}/8</span><strong>{STEP_NAMES[n - 1]}</strong><Icon name="down"/>
+    </summary>
+    <ol className="stage-menu" aria-label="Все этапы детали">
+      {steps.map(step => <li key={step.n}>
+        <button type="button" className="stage-choice" data-stage={step.n} aria-current={step.n === n ? "step" : undefined}
+          disabled={disabled} onClick={() => {
+            panel.current.open = false;
+            trigger.current?.focus({preventScroll: true});
+            onGo(step.n);
+          }}>
+          <span className="stage-number">{step.n}</span><span>{STEP_NAMES[step.n - 1] ?? step.title}</span>
+          <span className={"stage-status " + step.state}>{stageStatusText(step)}</span>
+        </button>
+      </li>)}
+    </ol>
+  </details>;
+}
+
+function StageActions({n, onGo, disabled}) {
+  return <div className="wh-nav">
+    <button className="btn" type="button" data-prev-stage disabled={n === 1 || disabled} onClick={() => onGo(n - 1)}><Icon name="back"/>Назад</button>
+    <button className="btn next" type="button" data-next-stage disabled={disabled} onClick={() => onGo(n < 8 ? n + 1 : "release")}>
+      {n < 8 ? "Далее" : "К сводной"}<Icon name="arrow"/>
+    </button>
+  </div>;
+}
+
 export default function StepView({pid, part, n, focus, parts, onPart, onGo, captureAdvance, calculationVersion, batchRunning, onOpenSource, onEquipment, onCatalogFiles, refreshOverview, setDirty, hasDirty, trackSave, toast}) {
   const base = `/api/ws/projects/${pid}/parts/${part}`;
   const [view, setView] = useState(null);
@@ -551,18 +615,12 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, capt
         void (consent === "part" ? preparePart() : askAgent());
       }}/>}
     <section className="card wiz-head">
-      <div className="wh-row">
-        <div className="wh-title">
-          <h2>{view.part.title}<span className="kind">{parts.find(p => p.id === part)?.type_label || "Деталь"}</span></h2>
-          <p>Этап {n} из 8 · {STEP_NAMES[n - 1]}</p>
-        </div>
-        <div className="wh-nav">
-          <button className="btn" type="button" disabled={n === 1 || busy === "draft-part"} onClick={() => onGo(n - 1)}><Icon name="back"/>Назад</button>
-          <button className="btn next" type="button" disabled={busy === "draft-part"} onClick={() => onGo(n < 8 ? n + 1 : "release")}>
-            {n < 8 ? "Далее" : "К сводной"}<Icon name="arrow"/></button>
-        </div>
+      <div className="wh-context">
+        <h2 className="wh-part" title={view.part.title}>{view.part.title}</h2>
+        <StagePicker steps={steps} n={n} onGo={onGo} disabled={busy === "draft-part"}/>
+        <span className={"stage-status " + s.state}>{stageStatusText(s)}</span>
       </div>
-      <Stepper steps={steps} n={n} onGo={onGo}/>
+      <StageActions n={n} onGo={onGo} disabled={busy === "draft-part"}/>
     </section>
 
     <div className="wiz-body">
@@ -687,5 +745,8 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, capt
         {s.state !== "new" && <Remarks list={view.remarks} fields={view.fields} stage={n} onField={goToField}/>}
       </aside>
     </div>
+    <nav className="stage-footer" aria-label="Переход между этапами">
+      <StageActions n={n} onGo={onGo} disabled={busy === "draft-part"}/>
+    </nav>
   </div>;
 }

@@ -10,39 +10,54 @@ import {get, patch, post, upload, setProject} from "./api.mjs";
 
 const LAST = "technoai-project";
 const THEME = "technoai-theme";
+const SIDEBAR = "technoai-sidebar-compact";
 const DELETE_KEY = id => "technoai-delete:" + id;
 const saveDeleteKey = o => { try { if (o.delete_key) localStorage.setItem(DELETE_KEY(o.project.id), o.delete_key); } catch {} };
 
 function useTheme() {
   const [pref, setPref] = useState("system");
-  useEffect(() => { try { setPref(localStorage.getItem(THEME) || "system"); } catch {} }, []);
+  const [theme, setTheme] = useState("light");
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(THEME);
+      if (saved === "light" || saved === "dark") setPref(saved);
+    } catch {}
+  }, []);
   useEffect(() => {
     const mq = matchMedia("(prefers-color-scheme: dark)");
-    const apply = () => { document.documentElement.dataset.theme = pref === "dark" || (pref === "system" && mq.matches) ? "dark" : "light"; };
+    const apply = () => {
+      const theme = pref === "dark" || (pref === "system" && mq.matches) ? "dark" : "light";
+      document.documentElement.dataset.theme = theme;
+      setTheme(theme);
+    };
     apply();
-    try { localStorage.setItem(THEME, pref); } catch {}
     mq.addEventListener("change", apply);
     return () => mq.removeEventListener("change", apply);
   }, [pref]);
-  return [pref, setPref];
+  return [theme, next => {
+    setPref(next);
+    try { localStorage.setItem(THEME, next); } catch {}
+  }];
 }
 
 function ThemeSwitch({pref, setPref}) {
   return <span className="theme" role="group" aria-label="Тема оформления">
-    {[["light", "Светлая"], ["dark", "Тёмная"], ["system", "Авто"]].map(([k, l]) =>
-      <button key={k} type="button" className={pref === k ? "on" : ""} aria-pressed={pref === k} onClick={() => setPref(k)}>{l}</button>)}
+    {[["light", "sun", "Светлая тема"], ["dark", "moon", "Тёмная тема"]].map(([key, icon, label]) =>
+      <button key={key} type="button" className={pref === key ? "on" : ""} aria-pressed={pref === key}
+        aria-label={label} title={label} onClick={() => setPref(key)}><Icon name={icon}/></button>)}
   </span>;
+}
+
+function BrandMark() {
+  return <img className="brand-mark" src="/technoai-mark.svg" width={34} height={34} alt="" aria-hidden="true"/>;
 }
 
 function Brand() {
   return <div className="brand">
-    <span className="mark" aria-hidden="true">T</span>
+    <BrandMark/>
     <span><b>TechnoAI</b><small>рабочее место технолога</small></span>
   </div>;
 }
-
-const TITLES = {overview: "Обзор проекта", problems: "Вопросы по проекту", task: "Техническое задание", files: "Файлы проекта",
-  machines: "Оборудование", stock: "Склад инструмента", norms: "Справочные таблицы", release: "Сводная Тшт и Тпз"};
 
 function UnsavedDialog({onCancel, onDiscard}) {
   const box = useRef(null);
@@ -73,7 +88,30 @@ export default function Page() {
   const batchRunning = useRef(false);
   const [calculationVersion, setCalculationVersion] = useState(0);
   const [focus, setFocus] = useState(null);
+  const mainScroll = useRef(null);
   const [sideOpen, setSideOpen] = useState(false);
+  const [compact, setCompact] = useState(false);
+  const mobileMenu = useRef(null);
+  const mobileClose = useRef(null);
+  useEffect(() => {
+    try { setCompact(localStorage.getItem(SIDEBAR) === "1"); } catch {}
+  }, []);
+  const toggleSidebar = () => {
+    const next = !compact;
+    setCompact(next);
+    try { localStorage.setItem(SIDEBAR, next ? "1" : "0"); } catch {}
+  };
+  const closeMobileMenu = useCallback(() => {
+    setSideOpen(false);
+    if (matchMedia("(max-width: 900px)").matches) mobileMenu.current?.focus();
+  }, []);
+  useEffect(() => {
+    if (!sideOpen || !matchMedia("(max-width: 900px)").matches) return;
+    mobileClose.current?.focus();
+    const onKey = e => { if (e.key === "Escape" && !e.defaultPrevented) closeMobileMenu(); };
+    addEventListener("keydown", onKey);
+    return () => removeEventListener("keydown", onKey);
+  }, [sideOpen, closeMobileMenu]);
   const [ready, setReady] = useState(false);
   const dirty = useRef(new Set());
   const saveQueue = useRef(null);
@@ -183,7 +221,10 @@ export default function Page() {
     if (!o.parts.length) setView({type: "files"});
   };
 
-  const openStep = (part, n, field = null) => go({type: "step", part, n}, () => setFocus(field));
+  const openStep = (part, n, field = null) => go({type: "step", part, n}, () => {
+    if (!field && mainScroll.current) mainScroll.current.scrollTop = 0;
+    setFocus(field);
+  });
   const openPart = p => openStep(p.id, (p.steps.find(x => x.state !== "confirmed") || p.steps[7]).n);
   const openSource = s => {
     if (s.shared_catalog) {
@@ -250,10 +291,9 @@ export default function Page() {
   </div>;
 
   const probs = ov.problems;
-  const part = view?.part && ov.parts.find(p => p.id === view.part);
-  const title = view?.type === "step" ? "Расчёт детали по этапам ТЗ" : view?.type === "drawing" ? view.file : TITLES[view?.type] || ov.project.name;
-  const nav = (type, icon, label, extra) => <button type="button" className={"nav" + (view?.type === type ? " on" : "")}
-    aria-current={view?.type === type ? "page" : undefined} onClick={() => go({type})}><Icon name={icon}/><span className="lbl">{label}</span>{extra}</button>;
+  const nav = (type, icon, label, extra, description) => <button type="button" className={"nav" + (view?.type === type ? " on" : "")}
+    aria-current={view?.type === type ? "page" : undefined} aria-label={description || label} title={description || label}
+    onClick={() => go({type})}><Icon name={icon}/><span className="lbl">{label}</span>{extra}</button>;
 
   const body = () => {
     switch (view?.type) {
@@ -286,25 +326,38 @@ export default function Page() {
     }
   };
 
-  return <div className={"app" + (sideOpen ? " side-open" : "")}>
-    <aside className="side" aria-label="Проект">
-      <Brand/>
+  return <div className={"app" + (sideOpen ? " side-open" : "") + (compact ? " side-compact" : "")}>
+    <aside className="side" id="project-sidebar" aria-label="Проект">
+      <div className="side-head">
+        <div className="side-brand-theme">
+          <BrandMark/>
+          <ThemeSwitch pref={pref} setPref={setPref}/>
+        </div>
+        <button type="button" className="side-control side-toggle" aria-controls="project-menu" aria-expanded={!compact}
+          aria-label={compact ? "Развернуть боковое меню" : "Свернуть боковое меню"}
+          title={compact ? "Развернуть боковое меню" : "Свернуть боковое меню"} onClick={toggleSidebar}>
+          <Icon name={compact ? "panelOpen" : "panelClose"}/>
+        </button>
+        <button type="button" className="side-control only-narrow" aria-label="Закрыть боковое меню"
+          ref={mobileClose} onClick={closeMobileMenu}><Icon name="x"/></button>
+      </div>
       <div className="side-project">
-        <button type="button" className="pswitch" onClick={leaveProject} title="Все проекты">
+        <button type="button" className="pswitch" onClick={leaveProject} aria-label="Все проекты" title="Все проекты">
           <span className="lbl"><small>Проект</small>{ov.project.name}</span><Icon name="menu"/></button>
         <button className="btn run" type="button" disabled={running || !ov.parts.length} onClick={runAll}
           title="Рассчитать черновики по всем деталям" aria-label={running ? "Считаю…" : "Рассчитать черновики по всем деталям"}>
           {running ? <span className="spin" aria-hidden="true"/> : <Icon name="play"/>}<span>{running ? "Считаю…" : "Рассчитать все черновики"}</span></button>
       </div>
-      <nav className="side-nav">
+      <nav className="side-nav" id="project-menu" aria-label="Разделы проекта">
         {nav("overview", "home", "Обзор проекта")}
-        {nav("problems", "warn", "Вопросы", <span className="count">{probs.length}</span>)}
+        {nav("problems", "warn", "Вопросы", <span className="count">{probs.length}</span>, "Вопросы: " + probs.length)}
         {nav("task", "task", "Техническое задание", !ov.params.batch ? <span className="dot" title="Не задан размер партии"/> : null)}
-        {nav("files", "file", "Файлы проекта", <span className="count">{ov.files.length}</span>)}
+        {nav("files", "file", "Файлы проекта", <span className="count">{ov.files.length}</span>, "Файлы проекта: " + ov.files.length)}
         <div className="side-h">Детали</div>
         {ov.parts.length === 0 && <p className="side-empty">Добавьте чертежи PDF в файлы проекта</p>}
         {ov.parts.map(p => <button type="button" key={p.id} className={"nav partnav" + (view?.part === p.id && view?.type === "step" ? " on" : "")}
-          onClick={() => openPart(p)}>
+          aria-label={p.title + ": " + p.done + " из 8"} title={p.title} onClick={() => openPart(p)}>
+          <span className="part-icon"><Icon name="part"/></span>
           <span className="pt"><span className="lbl">{p.title}</span><span className="count">{p.done} из 8</span></span>
           <span className="mini" aria-hidden="true">{p.steps.map(s => <i key={s.n} className={s.state}/>)}</span>
         </button>)}
@@ -316,20 +369,13 @@ export default function Page() {
         {nav("release", "out", "Сводная Тшт и Тпз")}
       </nav>
     </aside>
-    {sideOpen && <button className="side-veil" type="button" aria-label="Закрыть меню" onClick={() => setSideOpen(false)}/>}
+    {sideOpen && <button className="side-veil" type="button" aria-label="Закрыть меню" tabIndex={-1} onClick={closeMobileMenu}/>}
 
     <div className="main">
-      <header className="top">
-        <button className="btn icon only-narrow" type="button" aria-label="Меню проекта" onClick={() => setSideOpen(v => !v)}><Icon name="menu"/></button>
-        <div className="top-title">
-          <h1>{title}</h1>
-          <span className="sub">{ov.project.name}{dirtyCount > 0 ? " · есть несохранённые изменения" : ""}</span>
-        </div>
-        <span className="spacer"/>
-        <button className="cmdk" type="button" onClick={() => setPalette(true)}><Icon name="search"/><span className="lbl">Найти шаг или раздел</span><kbd>Ctrl K</kbd></button>
-        <ThemeSwitch pref={pref} setPref={setPref}/>
-      </header>
-      <main className="view">{body()}
+      <button className="btn icon only-narrow mobile-menu" type="button" ref={mobileMenu} aria-label="Меню проекта"
+        aria-controls="project-sidebar" aria-expanded={sideOpen} onClick={() => setSideOpen(true)}><Icon name="menu"/></button>
+      {dirtyCount > 0 && <span className="unsaved-note" role="status">Есть несохранённые изменения</span>}
+      <main className="view" ref={mainScroll}>{body()}
         {pendingNav && <UnsavedDialog onCancel={() => setPendingNav(null)}
           onDiscard={() => { setPendingNav(null); pendingNav(); }}/>}</main>
     </div>

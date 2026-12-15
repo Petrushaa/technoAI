@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+  <title>TechnoAI</title>
+  <rect x="1" y="1" width="46" height="46" rx="11" fill="#103332" stroke="#48766F" stroke-width="2"/>
+  <path d="M24 8 38 16v16l-14 8-14-8V16Z" fill="#2D847A"/>
+  <path d="M24 24 38 16v16l-14 8Z" fill="#1C625C"/>
+  <path d="m24 8 14 8-14 8-14-8Z" fill="#8CE2CB"/>
+  <ellipse cx="24" cy="16" rx="5.6" ry="3.3" fill="#103332"/>
+  <path d="M10 16v16l14 8 14-8V16m-14 8v16" fill="none" stroke="#B4F5DE" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

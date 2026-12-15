@@ -55,7 +55,7 @@ function BrandMark() {
 function Brand() {
   return <div className="brand">
     <BrandMark/>
-    <span><b>TechnoAI</b><small>рабочее место технолога</small></span>
+    <b>TechnoAI</b>
   </div>;
 }
 
@@ -77,6 +77,8 @@ function UnsavedDialog({onCancel, onDiscard}) {
 export default function Page() {
   const [pref, setPref] = useTheme();
   const [projects, setProjects] = useState([]);
+  const [projectsStatus, setProjectsStatus] = useState("loading");
+  const projectsRequest = useRef(0);
   const [ov, setOv] = useState(null);
   const pid = ov?.project.id;
   const selection = useRef(null);
@@ -154,19 +156,38 @@ export default function Page() {
     } catch (e) { toast(e.message, true); return false; }
   }, [toast]);
 
-  useEffect(() => {
-    const waitApi = async () => {
-      for (let i = 0; i < 60; i++) {
-        try { await get("/api/health"); return; } catch { await new Promise(r => setTimeout(r, 1000)); }
+  const reloadProjects = useCallback(async (waitForApi = false) => {
+    const request = ++projectsRequest.current;
+    setProjectsStatus("loading");
+    try {
+      if (waitForApi) {
+        for (let i = 0; i < 60; i++) {
+          try { await get("/api/health"); break; } catch { await new Promise(r => setTimeout(r, 1000)); }
+        }
       }
-    };
-    waitApi().then(() => get("/api/ws/projects")).then(list => {
+      const list = await get("/api/ws/projects");
+      if (request !== projectsRequest.current) return null;
       setProjects(list);
-      let last = null;
-      try { last = localStorage.getItem(LAST); } catch {}
-      if (last && list.some(p => p.id === last)) return openProject(last);
-    }).catch(e => toast(e.message, true)).finally(() => setReady(true));
-  }, [openProject, toast]);
+      setProjectsStatus("ready");
+      return list;
+    } catch {
+      if (request === projectsRequest.current) setProjectsStatus("error");
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    let last = null;
+    try { last = localStorage.getItem(LAST); } catch {}
+    if (!last) setReady(true);
+    reloadProjects(true).then(async list => {
+      if (!active) return;
+      if (last && list?.some(p => p.id === last)) await openProject(last);
+      if (active) setReady(true);
+    });
+    return () => { active = false; };
+  }, [openProject, reloadProjects]);
 
   /** Переход между экранами. Несохранённые правки не теряем молча. */
   const go = useCallback(async (v, then) => {
@@ -190,7 +211,7 @@ export default function Page() {
     selection.current.clear();
     setOv(null); setProject(null);
     try { localStorage.removeItem(LAST); } catch {}
-    get("/api/ws/projects").then(setProjects).catch(e => toast(e.message, true));
+    void reloadProjects();
   });
   const archiveProject = async id => {
     await post(`/api/ws/projects/${encodeURIComponent(id)}/archive`, {confirmed: true});
@@ -200,20 +221,20 @@ export default function Page() {
   };
   const restoreProject = async id => {
     await post(`/api/ws/projects/${encodeURIComponent(id)}/restore`, {confirmed: true});
-    setProjects(await get("/api/ws/projects"));
+    await reloadProjects();
     toast("Проект восстановлен.");
   };
   const createProject = async name => {
     const o = await post("/api/ws/projects", {name});
     saveDeleteKey(o);
-    setProjects(await get("/api/ws/projects"));
+    await reloadProjects();
     if (!await openProject(o.project.id)) return;
     toast("Проект создан. Нажмите «Рассчитать черновики по всем деталям».");
   };
   const createFromFiles = async (name, files) => {
     const o = await upload("/api/ws/projects/upload", files, {name});
     saveDeleteKey(o);
-    setProjects(await get("/api/ws/projects"));
+    await reloadProjects();
     if (!await openProject(o.project.id)) return;
     const refused = o.upload.refused.map(x => `${x.name}: ${x.why}`).join(" ");
     toast(o.parts.length ? `Распознано деталей: ${o.parts.length}. Нажмите «Рассчитать черновики по всем деталям».${refused ? " Не взяты: " + refused : ""}`
@@ -283,10 +304,11 @@ export default function Page() {
     return c;
   }, [ov, view]);
 
-  if (!ready) return null;
   if (!ov) return <div className="start-shell">
-    <header className="start-top"><Brand/><span className="spacer"/><ThemeSwitch pref={pref} setPref={setPref}/></header>
-    <StartView projects={projects} onCreate={createProject} onCreateFromFiles={createFromFiles} onOpen={openProject} onArchive={archiveProject} onRestore={restoreProject} toast={toast}/>
+    <header className="start-top"><div className="start-bar"><Brand/><ThemeSwitch pref={pref} setPref={setPref}/></div></header>
+    {ready ? <StartView projects={projects} projectsStatus={projectsStatus} onReloadProjects={() => reloadProjects()}
+      onCreate={createProject} onCreateFromFiles={createFromFiles} onOpen={openProject} onArchive={archiveProject} onRestore={restoreProject} toast={toast}/>
+      : <p className="start muted" role="status">Открываю рабочий стол…</p>}
     {toastMsg && <div className={"toast" + (toastMsg.err ? " err" : "")} role="status">{toastMsg.text}</div>}
   </div>;
 

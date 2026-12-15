@@ -47,10 +47,21 @@ try{
   const targets=await eventually(async()=>{const r=await fetch(host+"/json/list",{signal:AbortSignal.timeout(2000)}); if(!r.ok)return null;const t=await r.json();return t.some(x=>x.type==="page"&&x.url.startsWith("about:blank"))?t:null;},14000);
   const url=targets.find(t=>t.type==="page"&&t.url.startsWith("about:blank")).webSocketDebuggerUrl;
   ws=new WebSocket(url); const slots=new Map(), browserExceptions=[];let seq=0, confirmLeave=false, dialogs=0;
+  let holdProjectList=mode==="demo", heldProjectList=null, rejectUpload=false, uploadRequests=0;
+  const testFailure=(requestId,detail)=>call("Fetch.fulfillRequest",{requestId,responseCode:503,
+    responseHeaders:[{name:"Content-Type",value:"application/json"}],body:Buffer.from(JSON.stringify({detail})).toString("base64")});
   ws.onmessage=e=>{const m=JSON.parse(e.data);
     if(m.method==="Fetch.requestPaused"){
       const {requestId,request}=m.params;
-      const allowed=new URL(request.url).origin===appOrigin;
+      const url=new URL(request.url);
+      const allowed=url.origin===appOrigin;
+      if(allowed && url.pathname==="/backend/ws/projects" && request.method==="GET" && holdProjectList){
+        holdProjectList=false;heldProjectList=requestId;return;
+      }
+      if(allowed && url.pathname==="/backend/ws/projects/upload" && request.method==="POST"){
+        uploadRequests++;
+        if(rejectUpload){rejectUpload=false;void testFailure(requestId,"Проверка: сервер временно недоступен.").catch(()=>{});return;}
+      }
       void call(allowed?"Fetch.continueRequest":"Fetch.failRequest",allowed?{requestId}:{requestId,errorReason:"BlockedByClient"}).catch(()=>{});
       return;
     }
@@ -85,10 +96,36 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
   await checkLayout(1440,900,"start");
   if(mode==="demo"){
     // Real UI on a fresh profile and empty catalog: upload the bundled synthetic PDF.
-    await eventually(()=>visible("Новый проект"));
+    await eventually(()=>runJS("document.querySelector('#start-order-title')?.textContent==='Новый заказ'"));
     await eventually(()=>runJS("document.querySelector('.start-top img.brand-mark')?.naturalWidth===48"));
     assert.equal(await runJS("document.querySelector('link[rel=icon]')?.getAttribute('href')"),"/technoai-mark.svg");
+    await eventually(()=>heldProjectList);
+    await eventually(()=>visible("Загружаю проекты"));
+    await testFailure(heldProjectList,"Проверка списка");
+    await eventually(()=>visible("Не удалось загрузить список проектов."));
+    assert.equal(await clickRole("Повторить"),true);
+    await eventually(()=>visible("Сохранённых проектов пока нет."));
     assert.equal(await visible("Открыть комплект задания"),false);
+    async function checkStart(width,height,tag){
+      await checkLayout(width,height,tag);
+      assert.equal(await runJS("(()=>{const shell=document.querySelector('.start-shell');const button=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Выбрать файлы');const r=button?.getBoundingClientRect();return shell.scrollWidth<=shell.clientWidth+1&&r?.width>0&&r.top>=0&&r.bottom<=innerHeight})()"),true,"Upload action must fit at "+width);
+    }
+    await checkStart(1440,900,"start-desktop");
+    await checkStart(1024,768,"start-1024");
+    await checkStart(820,800,"start-820");
+    await checkStart(390,640,"start-phone");
+    assert.equal(await clickRole("К проектам"),true);
+    assert.equal(await runJS("document.activeElement?.id==='start-projects'"),true);
+    await runJS("document.querySelector('.start-shell').scrollTop=0");
+    await checkStart(320,600,"start-320");
+    assert.ok(await runJS("(()=>{const button=document.querySelector('.start-top button[aria-label=\"Тёмная тема\"]');button.focus();return document.activeElement===button})()"));
+    await call("Input.dispatchKeyEvent",{type:"keyDown",key:" ",code:"Space",windowsVirtualKeyCode:32,text:" "});
+    await call("Input.dispatchKeyEvent",{type:"keyUp",key:" ",code:"Space",windowsVirtualKeyCode:32});
+    await eventually(()=>runJS("document.documentElement.dataset.theme==='dark'"));
+    await checkStart(320,600,"start-320-dark");
+    await runJS("document.querySelector('.start-top .theme button:first-child').click()");
+    await eventually(()=>runJS("document.documentElement.dataset.theme==='light'"));
+    await viewport(1440,900);
     const get=async path=>{
       const response=await fetch(appUrl+"backend/"+path,{signal:AbortSignal.timeout(6000)});
       assert.ok(response.ok,path+" response "+response.status);
@@ -114,13 +151,19 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
     await eventually(()=>visible(DEMO_PDF));
     assert.equal(await createDisabled(),false);
     assert.deepEqual(await get("ws/projects"),[],"Selecting a file must not create a project");
+    rejectUpload=true;
+    assert.equal(await runJS("(()=>{const b=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Создать проект');if(!b)return false;b.click();b.click();return true})()"),true);
+    await eventually(()=>visible("Проверка: сервер временно недоступен."));
+    assert.equal(uploadRequests,1,"Double activation must send one request");
+    assert.equal(await visible(DEMO_PDF),true,"The selected file survives a failed upload");
+    assert.equal(await runJS("document.querySelector("+JSON.stringify(nameSelector)+").value"),name);
     assert.equal(await clickRole("Создать проект"),true);
     await eventually(()=>visible("Рассчитать черновики по всем деталям"));
     const created=await get("ws/projects");
     assert.equal(created.length,1);
     assert.equal(created[0].name,name);
     assert.ok(await runJS("(()=>{const b=document.querySelector('button[aria-label=\"Все проекты\"]');if(!b)return false;b.click();return true})()"));
-    await eventually(()=>visible("Мои проекты"));
+    await eventually(()=>visible("Недавние проекты"));
     assert.equal(await clickRole(name),true);
     await eventually(()=>runJS("!!document.querySelector('button[aria-label=\"Все проекты\"]')"));
     await eventually(()=>visible("Рассчитать черновики по всем деталям"));
@@ -239,6 +282,39 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
     assert.ok(await tap(".stage-footer [data-next-stage]"));
     await eventually(()=>visible("Выпуск документов"));
     console.log("STAGE_NAV_OK: compact header scrolls away, eight stages, keyboard Escape, footer navigation and phone fit");
+    await viewport(1440,900);
+    assert.ok(await runJS("(()=>{const b=document.querySelector('button[aria-label=\"Все проекты\"]');if(!b)return false;b.click();return true})()"));
+    await eventually(()=>visible("Недавние проекты"));
+    assert.equal(await clickRole("Открыть корзину"),true);
+    await eventually(()=>visible("Корзина пуста."));
+    const archiveLabel="Убрать в корзину проект «"+name+"»";
+    const openArchive=()=>runJS("(label=>{const b=[...document.querySelectorAll('button')].find(b=>b.getAttribute('aria-label')===label);if(!b)return false;b.focus();b.click();return true})("+JSON.stringify(archiveLabel)+")");
+    assert.ok(await openArchive());
+    await eventually(()=>runJS("!!document.querySelector('dialog[open][role=alertdialog]')&&document.activeElement?.textContent==='Отмена'"));
+    await call("Input.dispatchKeyEvent",{type:"keyDown",key:"Escape",code:"Escape",windowsVirtualKeyCode:27});
+    await call("Input.dispatchKeyEvent",{type:"keyUp",key:"Escape",code:"Escape",windowsVirtualKeyCode:27});
+    await eventually(()=>runJS("!document.querySelector('dialog[open]')&&document.activeElement?.getAttribute('aria-label')==="+JSON.stringify(archiveLabel)));
+    assert.ok(await openArchive());
+    assert.equal(await clickRole("Да, убрать в корзину"),true);
+    await eventually(()=>visible("Восстановить"));
+    assert.equal(await runJS("document.activeElement?.id"),"start-projects");
+    assert.deepEqual(await get("ws/projects"),[],"Archived project must leave the active list");
+    assert.equal(await clickRole("Восстановить"),true);
+    await eventually(()=>visible("Корзина пуста."));
+    const restored=await get("ws/projects");
+    assert.equal(restored[0].id,created[0].id);
+    const longFileName="Д".repeat(155)+".djvu";
+    assert.ok(await runJS("(name=>{const zone=document.querySelector('input[type=file]').closest('.drop');const dataTransfer=new DataTransfer();dataTransfer.items.add(new File(['Synthetic attachment'],name,{type:'image/vnd.djvu'}));zone.dispatchEvent(new DragEvent('drop',{dataTransfer,bubbles:true,cancelable:true}));return true})("+JSON.stringify(longFileName)+")"));
+    await eventually(()=>visible("Среди файлов нет PDF"));
+    await checkStart(320,600,"start-long-name");
+    assert.ok(await runJS("(name=>{const f=document.querySelector('.start-file-name'),b=f?.parentElement.querySelector('button');return f?.textContent===name&&f.scrollWidth<=f.clientWidth+1&&f.getBoundingClientRect().right<=b.getBoundingClientRect().left&&getComputedStyle(f).whiteSpace==='normal'})("+JSON.stringify(longFileName)+")"),"At 320 px a long name wraps without covering Remove");
+    assert.equal(await typeInto(nameSelector,"Проект без PDF"),true);
+    assert.equal(await clickRole("Создать проект"),true);
+    await eventually(()=>visible("Файлы проекта"));
+    const noPdf=(await get("ws/projects")).find(p=>p.name==="Проект без PDF");
+    assert.ok(noPdf);
+    assert.deepEqual((await get("ws/projects/"+encodeURIComponent(noPdf.id))).parts,[]);
+    console.log("START_STATES_OK: pending/error/empty list, upload failure/retry, archive/restore, non-PDF, long file names, both themes, responsive 1440/1024/820/390/320");
     assert.deepEqual(browserExceptions,[]);
     console.log("BROWSER_OK: empty catalog, PDF upload, persisted project, eight stages, recalculation, XLSX, 1440/820 px");
   } else {

@@ -25,7 +25,8 @@ const ROLE_HINT = {
 };
 
 /** Зона загрузки: перетаскивание или выбор файлов. */
-export function Drop({onFiles, busy, big, label = "Перетащите сюда файлы заказа или выберите их"}) {
+export function Drop({onFiles, busy, big, label = "Перетащите сюда файлы заказа или выберите их",
+  details = "Чертежи PDF, каталог оборудования PDF, склад XLSX, ТЗ DOCX. До 24 МБ на файл"}) {
   const input = useRef(null);
   const [over, setOver] = useState(false);
   const pick = list => { const files = [...(list || [])]; if (files.length) onFiles(files); };
@@ -33,7 +34,7 @@ export function Drop({onFiles, busy, big, label = "Перетащите сюда
     onDragOver={e => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
     onDrop={e => { e.preventDefault(); setOver(false); if (!busy) pick(e.dataTransfer.files); }}>
     <Icon name="up"/>
-    <div><b>{label}</b><span className="was">Чертежи PDF, каталог оборудования PDF, склад XLSX, ТЗ DOCX. До 24 МБ на файл</span></div>
+    <div><b>{label}</b><span className="was">{details}</span></div>
     <button className="btn" type="button" disabled={busy} onClick={() => input.current?.click()}>Выбрать файлы</button>
     <input ref={input} type="file" multiple accept={ACCEPT} hidden onChange={e => { pick(e.target.files); e.target.value = ""; }}/>
   </div>;
@@ -43,102 +44,174 @@ const STEPS8 = ["Тип заготовки", "Предварительный м�
   "Режимы резания по переходам", "Окончательный маршрут", "Норма времени Тшт и Тпз"];
 
 const FORMATS = [
-  {t: "Чертежи деталей", ext: "PDF", ok: "Каждый PDF-чертёж становится деталью. Текст читается сразу. Для сканов и размеров на изображении есть кнопка «Распознать чертёж ИИ»."},
-  {t: "Каталог оборудования", ext: "PDF", ok: "Станки для этапа 3. Узнаётся по заголовку «Оборудование» или по таблице станков."},
-  {t: "Склад инструмента", ext: "XLSX", ok: STOCK_UPLOAD_HINT + " Чтобы обновить его, откройте «Склад инструмента» и выберите «Заменить общий склад из XLSX»."},
-  {t: "Техническое задание", ext: "DOCX", ok: "Тип производства, коэффициент загрузки и исполнение чертежа."},
+  ["PDF", "Чертежи и каталог оборудования. Скан чертежа можно распознать после загрузки."],
+  ["XLSX", STOCK_UPLOAD_HINT],
+  ["DOCX", "Техническое задание."],
+  ["DOC, DJVU", "Сохраняются в проекте как вложения."],
 ];
 
-export function StartView({projects, onCreate, onCreateFromFiles, onOpen, onArchive, onRestore, toast}) {
+function StartArchiveDialog({project, onCancel, onConfirm}) {
+  const box = useRef(null);
+  const cancel = useRef(null);
+  useEffect(() => {
+    if (!box.current.open) box.current.showModal();
+    cancel.current.focus();
+  }, []);
+  const close = action => { box.current.close(); action(); };
+  return <dialog ref={box} className="card start-archive-dialog" role="alertdialog"
+    aria-labelledby="start-archive-title" aria-describedby="start-archive-description"
+    onCancel={e => { e.preventDefault(); close(onCancel); }}>
+    <h2 id="start-archive-title">Убрать проект в корзину?</h2>
+    <p id="start-archive-description">«{project.name}» исчезнет из списка. Файлы и расчёты сохранятся, проект можно восстановить.</p>
+    <div className="start-archive-actions">
+      <button className="btn" type="button" ref={cancel} onClick={() => close(onCancel)}>Отмена</button>
+      <button className="btn primary" type="button" onClick={() => close(onConfirm)}>Да, убрать в корзину</button>
+    </div>
+  </dialog>;
+}
+
+export function StartView({projects, projectsStatus, onReloadProjects, onCreate, onCreateFromFiles, onOpen, onArchive, onRestore, toast}) {
   const [name, setName] = useState("Новый заказ");
   const [files, setFiles] = useState([]);
   const [kit, setKit] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [trash, setTrash] = useState(null);
+  const [allProjects, setAllProjects] = useState(false);
+  const [busy, setBusy] = useState("");
+  const [uploadError, setUploadError] = useState("");
+  const active = useRef(false);
+  const projectsPanel = useRef(null);
+  const archiveTrigger = useRef(null);
   const loadTrash = async () => setTrash(await get("/api/ws/project-trash"));
-  const [busy, setBusy] = useState(false);
   useEffect(() => { get("/api/project").then(setKit).catch(() => setKit({files: []})); }, []);
   const kitDrawings = (kit?.files || []).filter(f => f.role === "Чертёж").length;
-  const add = list => setFiles(old => [...old.filter(o => !list.some(n => n.name === o.name)), ...list]);
-  const run = async fn => { setBusy(true); try { await fn(); } catch (e) { toast(e.message, true); } finally { setBusy(false); } };
+  const add = list => {
+    if (active.current) return;
+    setUploadError("");
+    const next = new Map(list.map(f => [f.name, f]));
+    setFiles(old => [...old.filter(o => !next.has(o.name)), ...next.values()]);
+  };
+  const remove = file => {
+    if (active.current) return;
+    setUploadError("");
+    setFiles(old => old.filter(f => f !== file));
+  };
+  const run = async (label, fn) => {
+    if (active.current) return;
+    active.current = true;
+    setBusy(label);
+    if (label === "upload") setUploadError("");
+    try { await fn(); }
+    catch (e) { if (label === "upload") setUploadError(e.message); else toast(e.message, true); }
+    finally { active.current = false; setBusy(""); }
+  };
   const pdfs = files.filter(f => /\.pdf$/i.test(f.name)).length;
-  return <div className="start">
-    <section className="card start-head">
-      <div className="wh-title"><h2>Новый проект</h2><p>Загрузите файлы заказа. Программа определит тип файлов и подготовит черновики восьми этапов. Нормы требуют сверки технологом.</p></div>
-      <div className="start-create">
-        <label className="sr" htmlFor="pname">Название проекта</label>
-        <input id="pname" className="inp" value={name} onChange={e => setName(e.target.value)}/>
-        <button className="btn primary big" type="button" disabled={busy || files.length === 0}
-          onClick={() => run(() => onCreateFromFiles(name, files))}>
-          {busy ? <span className="spin" aria-hidden="true"/> : <Icon name="arrow"/>}Создать проект</button>
-      </div>
-    </section>
-
-    <div className="start-body">
-      <section className="card info">
-        <h3>Что посчитает программа</h3>
-        <p className="muted">По каждой детали — восемь этапов из ТЗ. Вы сверяете и подтверждаете каждый.</p>
-        <ol className="steps8">{STEPS8.map((t, i) => <li key={t}><span className="sico"><Icon name={"s" + (i + 1)}/></span><span><small>Этап {i + 1}</small>{t}</span></li>)}</ol>
+  const shownProjects = allProjects ? projects : projects.slice(0, 5);
+  return <main className="start">
+    <div className="start-grid">
+      <section className="card start-order" aria-labelledby="start-order-title">
+        <header className="start-order-head">
+          <h1 id="start-order-title">Новый заказ</h1>
+          <p>Добавьте документы. TechnoAI определит типы файлов, а расчёт этапов можно запустить в проекте.</p>
+          <button className="btn ghost start-jump" type="button" aria-controls="start-projects" onClick={() => projectsPanel.current?.focus()}>
+            К проектам<Icon name="down"/>
+          </button>
+        </header>
+        <div className="start-upload">
+          <Drop onFiles={add} busy={!!busy} big label="Перетащите файлы сюда" details="PDF, XLSX, DOCX, DOC, DJVU · до 24 МиБ на файл · до 40 файлов"/>
+          {files.length > 0 && <ul className="start-picked" aria-label="Выбранные файлы">
+            {files.map(f => <li key={f.name}>
+              <Icon name={/\.pdf$/i.test(f.name) ? "pdf" : /\.xlsx$/i.test(f.name) ? "box" : "file"}/>
+              <span className="start-file-name" title={f.name}>{f.name}</span><small>{kb(f.size)}</small>
+              <button className="btn icon ghost" type="button" disabled={!!busy} aria-label={"Убрать " + f.name}
+                onClick={() => remove(f)}><Icon name="x"/></button>
+            </li>)}
+          </ul>}
+          {files.length > 0 && pdfs === 0 && <p className="note warn start-feedback">Среди файлов нет PDF. Чертежи можно добавить позже в разделе «Файлы проекта».</p>}
+        </div>
+        <div className="start-submit">
+          <label htmlFor="pname">Название проекта</label>
+          <div className="start-create">
+            <input id="pname" className="inp" value={name} maxLength={120} disabled={!!busy} onChange={e => setName(e.target.value)}/>
+            <button className="btn primary big" type="button" disabled={!!busy || files.length === 0}
+              onClick={() => files.length > 0 && run("upload", () => onCreateFromFiles(name, files))}>
+              {busy === "upload" ? <span className="spin" aria-hidden="true"/> : <Icon name="arrow"/>}
+              {busy === "upload" ? "Создаю проект…" : "Создать проект"}
+            </button>
+          </div>
+          {busy === "upload" && <p className="muted" role="status">Загружаю и распознаю файлы…</p>}
+          {uploadError && <p className="note warn start-feedback" role="alert">{uploadError}</p>}
+        </div>
+        <div className="start-help">
+          <details className="start-formats">
+            <summary>Какие файлы подходят</summary>
+            <dl>{FORMATS.map(([ext, text]) => <div key={ext}><dt>{ext}</dt><dd>{text}</dd></div>)}</dl>
+          </details>
+          {kitDrawings > 0 && <div className="start-kit">
+            <span className="muted">Нет своих файлов?</span>
+            <button className="link" type="button" disabled={!!busy} onClick={() => run("kit", () => onCreate("Комплект задания хакатона"))}>
+              {busy === "kit" ? "Открываю комплект…" : "Открыть комплект задания"}
+            </button>
+          </div>}
+        </div>
       </section>
 
-      <section className="card upload">
-        <h3>Файлы заказа</h3>
-        <Drop onFiles={add} busy={busy} big/>
-        {files.length > 0 && <div className="kit" aria-label="Выбранные файлы">
-          {files.map(f => <div className="f" key={f.name}><Icon name={/\.pdf$/i.test(f.name) ? "pdf" : /\.xlsx$/i.test(f.name) ? "box" : "file"}/>
-            <b>{f.name}</b><small>{kb(f.size)}</small>
-            <button className="btn icon ghost" type="button" aria-label={"Убрать " + f.name}
-              onClick={() => setFiles(files.filter(x => x !== f))}><Icon name="x"/></button></div>)}
+      <section className="card start-projects" id="start-projects" aria-labelledby="start-projects-title" tabIndex={-1} ref={projectsPanel}>
+        <header className="start-projects-head">
+          <h2 id="start-projects-title">{allProjects ? "Все проекты" : "Недавние проекты"}</h2>
+          {projects.length > 5 && <button className="link" type="button" aria-controls="start-project-list" aria-expanded={allProjects}
+            onClick={() => setAllProjects(v => !v)}>{allProjects ? "Свернуть список" : "Все проекты"}</button>}
+        </header>
+        {projectsStatus === "loading" && <p className="muted" role="status">Загружаю проекты…</p>}
+        {projectsStatus === "error" && <div className="start-list-feedback">
+          <p className="muted" role="alert">Не удалось загрузить список проектов.</p>
+          <button className="btn" type="button" disabled={!!busy} onClick={onReloadProjects}>Повторить</button>
         </div>}
-        {files.length > 0 && pdfs === 0 && <p className="note warn">Среди файлов нет PDF. Без чертежей деталей не будет — их можно добавить позже в разделе «Файлы проекта».</p>}
-        {kitDrawings > 0 && <p className="muted">Нет своих файлов под рукой?{" "}
-          <button className="link" type="button" disabled={busy} onClick={() => run(() => onCreate("Комплект задания хакатона"))}>
-            Открыть комплект задания</button>: {kitDrawings} чертежа, оборудование и склад из папки «Приложение к заданию».</p>}
-      </section>
-
-      <section className="card info formats">
-        <h3>Какие файлы подходят</h3>
-        {FORMATS.map(f => <div className="fmt" key={f.t}><div className="fmt-h"><b>{f.t}</b><span className="ext">{f.ext}</span></div><p>{f.ok}</p></div>)}
-        <div className="fmt no"><div className="fmt-h"><b>Не подойдут</b></div>
-          <p>Не поддерживаются DWG, DXF, отдельные фото, старый Excel (XLS) и CSV. Скан в PDF можно распознать через ИИ; результат нужно сверить.</p></div>
+        {projectsStatus === "ready" && projects.length === 0 && <p className="muted">Сохранённых проектов пока нет.</p>}
+        <ul className="start-order-list" id="start-project-list">
+          {shownProjects.map(p => <li className="project-list-row" key={p.id}>
+            <button className="row-btn" type="button" disabled={!!busy} onClick={() => run("open", () => onOpen(p.id))}>
+              <span className="tile"><Icon name="box"/></span>
+              <span className="rt"><b title={p.name}>{p.name}</b><small>{new Date(p.updated).toLocaleString("ru", {dateStyle: "long", timeStyle: "short"})}</small></span>
+              <Icon name="chev"/>
+            </button>
+            <button className="btn icon ghost danger project-delete" type="button" disabled={!!busy}
+              aria-label={`Убрать в корзину проект «${p.name}»`} title="Убрать в корзину"
+              onClick={e => { archiveTrigger.current = e.currentTarget; setDeleteTarget(p); }}>
+              <Icon name="trash"/>
+            </button>
+          </li>)}
+        </ul>
+        <div className="start-trash">
+          <button className="btn ghost" type="button" disabled={!!busy} aria-controls="start-trash-list" aria-expanded={trash !== null}
+            onClick={() => trash === null ? run("trash", loadTrash) : setTrash(null)}>
+            <Icon name="trash"/>{trash === null ? "Открыть корзину" : "Скрыть корзину"}
+          </button>
+          <div id="start-trash-list" hidden={trash === null}>
+            {trash?.length === 0 && <p className="muted">Корзина пуста.</p>}
+            {trash?.map(p => <div key={p.id} className="project-list-row">
+              <span className="rt"><b title={p.name}>{p.name}</b></span>
+              <button type="button" className="btn" disabled={!!busy} onClick={() => run("restore", async () => {
+                await onRestore(p.id);
+                await loadTrash();
+              })}>Восстановить</button>
+            </div>)}
+          </div>
+        </div>
       </section>
     </div>
 
-    {projects.length > 0 && <section className="card plist-card">
-      <h3>Мои проекты <span className="count">{projects.length}</span></h3>
-      <div className="rows">{projects.map(p => <div className="project-list-row" key={p.id}>
-        <button className="row-btn" type="button" disabled={busy} onClick={() => onOpen(p.id)}>
-          <span className="tile"><Icon name="box"/></span>
-          <span className="rt"><b>{p.name}</b><small>изменён {new Date(p.updated).toLocaleString("ru", {dateStyle: "long", timeStyle: "short"})}</small></span>
-          <Icon name="chev"/>
-        </button>
-        <button className="btn icon ghost danger project-delete" type="button" disabled={busy}
-          aria-label={`Убрать в корзину проект «${p.name}»`} title="Убрать в корзину" onClick={() => setDeleteTarget(p)}>
-          <Icon name="trash"/>
-        </button>
-      </div>)}</div>
-    </section>}
-    <section className="card plist-card">
-      <h3>Корзина проектов</h3>
-      {trash === null ? <button className="btn" type="button" disabled={busy} onClick={() => run(loadTrash)}>Открыть корзину</button>
-        : <>
-          {!trash.length && <p className="reason">Корзина пуста.</p>}
-          {trash.map(p => <div key={p.id} className="project-list-row">
-            <span className="rt"><b>{p.name}</b></span>
-            <button type="button" className="btn" disabled={busy} onClick={() => run(async () => {
-              await onRestore(p.id);
-              await loadTrash();
-            })}>Восстановить</button>
-          </div>)}
-        </>}
-    </section>
-    {deleteTarget && <Confirm danger yes="Да, убрать в корзину"
-      text={`Убрать проект «${deleteTarget.name}» из списка? Его файлы и расчёты сохранятся, проект можно восстановить из корзины.`}
-      onClose={() => setDeleteTarget(null)} onYes={() => run(async () => {
-        await onArchive(deleteTarget.id);
-        if (trash !== null) await loadTrash();
-      })}/>}
-  </div>;
+    {deleteTarget && <StartArchiveDialog project={deleteTarget}
+      onCancel={() => { setDeleteTarget(null); archiveTrigger.current?.focus(); }}
+      onConfirm={() => {
+        setDeleteTarget(null);
+        void run("archive", async () => {
+          await onArchive(deleteTarget.id);
+          projectsPanel.current?.focus();
+          if (trash !== null) await loadTrash();
+        });
+      }}/>}
+  </main>;
 }
 
 function FileWarnings({warnings, onMore}) {

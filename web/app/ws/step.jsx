@@ -102,6 +102,7 @@ function NumberInput({f, onSave, setDirty}) {
   return <><input className={"inp " + (isNum ? "num" : "text") + (v === "" ? " empty" : "")} aria-label={"n_actual" in f ? [f.label.slice(0, 3), f.thread_transition?.label, "Фактические обороты n"].filter(Boolean).join(" ") : f.label}
     inputMode={isNum ? "decimal" : undefined} value={v}
     placeholder={"n_actual" in f ? "Введите обороты" : isNum ? "—" : "Не задано"}
+    aria-describedby={f.unit ? "unit-" + f.id : undefined}
     aria-invalid={inputError ? true : undefined} onChange={e => mark(e.target.value)}
     onBlur={save} onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); if (e.key === "Escape") mark(draft.committed()); }}/>
     {inputError && <span className="reason" role="alert">{inputError}</span>}</>;
@@ -155,7 +156,8 @@ function FieldRow({f, act, onOpen, setDirty, flash, stepState}) {
   const canConfirm = !f.context_only && !empty && ["auto", "edited", "agent"].includes(f.status) && f.editable !== false && !f.provisional;
   const label = f.thread_transition || f.thread_legacy ? f.label.replace(/^\d{3}\s/, "") : f.kind === "machine" ? "Станок" : f.kind === "tool" ? "Инструмент" : /:line$/.test(f.id) ? "Операция в маршруте"
     : "n_actual" in f ? "Фактические обороты n" : f.op ? f.label.replace(/^\d{3}\s/, "") : f.label;
-  return <div className={"frow" + (flash ? " flash" : "")} id={"f-" + f.id} ref={ref} tabIndex={-1}>
+  return <div className={"frow" + (flash ? " flash" : "")} id={"f-" + f.id} ref={ref} tabIndex={-1}
+    data-field-status={badge.tone}>
     <div className="flabel">{label}{f.formula && <span className="formula">{f.formula}</span>}</div>
     <div className="fval">
       {f.kind === "machine" || f.kind === "tool"
@@ -163,7 +165,7 @@ function FieldRow({f, act, onOpen, setDirty, flash, stepState}) {
         : ro ? <span className={"ro" + (/:tsht$/.test(f.id) && !empty ? " big" : "") + (empty ? " muted" : "")}>
             {empty ? "пусто" : /:line$/.test(f.id) ? routeDisplayText(fmt(f.value)) : fmt(f.value)}</span>
         : <NumberInput f={f} onSave={act.save} setDirty={setDirty}/>}
-      {f.unit && <span className="unit">{f.unit}</span>}
+      {f.unit && <span className="unit" id={"unit-" + f.id}>{f.unit}</span>}
     </div>
     <div className="fmeta">
       {f.thread_legacy && f.value && <button className="btn small ghost" type="button"
@@ -174,10 +176,11 @@ function FieldRow({f, act, onOpen, setDirty, flash, stepState}) {
       {f.context_only ? <div className="reason">Укажите название источника и вставьте точную строку для этой операции, например «Тв: 0,4 мин». Программа берёт однозначные значения прямо из этой выдержки. При замене источника связанные оценки будут сняты.</div> : <>
       {"n_calc" in f && f.n_calc != null && <div className="reason">Расчётное значение: {fmt(f.n_calc)} {f.unit} (не фактическая настройка станка).</div>}
       {f.id.endsWith(":tv") && <div className="reason">На одну деталь: установка, снятие, вспомогательные замеры и другие действия вне основной обработки. Не Тпз на партию.</div>}
-      <div className="line">
+      <div className="line stage-field-evidence">
         <span className={"st " + badge.tone}><i aria-hidden="true"/><span>{badge.text}</span></span>
-        {f.was != null && f.was !== f.value && <span className="was">было {fmt(f.was)}</span>}
-        {f.kind !== "machine" && f.kind !== "tool" && <Source s={f.source} onOpen={onOpen}/>}
+        {f.was != null && f.was !== f.value && <span className="was">Было {fmt(f.was)}</span>}
+        {f.kind !== "machine" && f.kind !== "tool" && (f.source?.file || f.source?.section) &&
+          <span className="stage-field-source"><span>Источник</span><Source s={f.source} onOpen={onOpen}/></span>}
       </div>
       {f.geometry_note && <div className="reason">{f.geometry_note}</div>}
       {f.drawing_ocr && <div className="reason">
@@ -439,6 +442,34 @@ function StagePicker({steps, n, onGo, disabled}) {
   </details>;
 }
 
+function StageContext({root, children}) {
+  const panel = useRef(null);
+  const summary = useRef(null);
+  useEffect(() => {
+    const host = root.current;
+    const details = panel.current;
+    if (!host || !details) return;
+    let wide;
+    const sync = () => {
+      const next = host.clientWidth >= 1060;
+      if (next === wide) return;
+      wide = next;
+      if (!wide && details.contains(document.activeElement) && document.activeElement !== summary.current) {
+        summary.current?.focus({preventScroll: true});
+      }
+      details.open = wide;
+    };
+    sync();
+    const observer = new ResizeObserver(sync);
+    observer.observe(host);
+    return () => observer.disconnect();
+  }, [root]);
+  return <details className="card stage-context" ref={panel}>
+    <summary ref={summary}><Icon name="pdf"/><strong>Деталь и чертёж</strong><Icon name="down"/></summary>
+    <div className="stage-context-body">{children}</div>
+  </details>;
+}
+
 function StageActions({n, onGo, disabled}) {
   return <div className="wh-nav">
     <button className="btn" type="button" data-prev-stage disabled={n === 1 || disabled} onClick={() => onGo(n - 1)}><Icon name="back"/>Назад</button>
@@ -456,26 +487,40 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, capt
   const [consent, setConsent] = useState(null);
   const reviewRoot = useRef(null);
   const [visionConsent, setVisionConsent] = useState(false);
+  const visionTrigger = useRef(null);
   const [err, setErr] = useState("");
+  const [loading, setLoading] = useState(false);
+  const pendingLoad = useRef(null);
+  const blockerTitle = useRef(null);
   const draftStage = [4, 6, 7, 8].includes(n);
   const stageAction = aiAction(n);
   const partAction = aiAction("part");
-  const load = async () => {
-    try {
-      let v = await get(`${base}/steps/${n}`);
-      if ((n === 3 && v.equipment_stale && v.equipment_count > 0) || (n === 5 && v.stock_stale && v.step.computed_at)) {
-        v = await post(`${base}/steps/${n}/compute`);
-        refreshOverview();
-      }
-      setView(v); setErr("");
-    } catch (e) { setErr(e.message); }
+  const load = (afterCurrent = false) => {
+    if (pendingLoad.current) {
+      // A retry shares its in-flight request. Invalidation from a completed
+      // calculation may need one more read after that older response.
+      return afterCurrent ? pendingLoad.current.then(() => load()) : pendingLoad.current;
+    }
+    setLoading(true);
+    pendingLoad.current = (async () => {
+      try {
+        let v = await get(`${base}/steps/${n}`);
+        if ((n === 3 && v.equipment_stale && v.equipment_count > 0) || (n === 5 && v.stock_stale && v.step.computed_at)) {
+          v = await post(`${base}/steps/${n}/compute`);
+          refreshOverview();
+        }
+        setView(v); setErr("");
+      } catch (e) { setErr(e.message); }
+      finally { pendingLoad.current = null; setLoading(false); }
+    })();
+    return pendingLoad.current;
   };
   useEffect(() => { setAgent(false); setConsent(null); setVisionConsent(false); load(); }, [pid, part, n]);
   const lastCalculation = useRef(calculationVersion);
   useEffect(() => {
     if (lastCalculation.current === calculationVersion) return;
     lastCalculation.current = calculationVersion;
-    void load();
+    void load(true);
   }, [calculationVersion]);
 
   const run = async (label, fn) => {
@@ -505,8 +550,13 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, capt
     const destination = confirmationDestination(n, result);
     if (destination !== null && !hasDirty()) advance(destination);
   };
-  if (err) return <div className="page"><p className="err">{err}</p></div>;
-  if (!view) return <div className="page"><p className="was">Загружаю шаг…</p></div>;
+  if (err) return <div className="work-section"><section className="card work-panel">
+    <h2>Не удалось открыть этап</h2><p role="alert">{err}</p>
+    <button className="btn work-secondary-button" type="button" disabled={loading} onClick={() => void load()}>
+      {loading ? "Загружаю этап…" : "Повторить"}
+    </button>
+  </section></div>;
+  if (!view) return <div className="work-section"><p className="work-secondary" role="status">Загружаю этап…</p></div>;
   const stale = view.step.n !== n;
 
   const s = view.step;
@@ -537,7 +587,7 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, capt
     setBusy("vision"); setAgent(null);
     try {
       const r = await post(`${base}/drawing-vision`, {allow_external: true});
-      await load();
+      await load(true);
       const sizes = Object.values(r.drawing_vision?.blank_dimensions || {});
       toast(sizes.some(v => v.basis === "part_envelope")
         ? "Габариты готовой детали показаны отдельно. Для заготовки укажите суммарный запас или готовые размеры."
@@ -562,7 +612,7 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, capt
     } catch (e) {
       toast(`Черновик не завершён. Уже сохранено полей: ${filled}. ${e.message}`, true);
     } finally {
-      await load();
+      await load(true);
       refreshOverview();
       setBusy("");
     }
@@ -624,10 +674,9 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, capt
     </section>
 
     <div className="wiz-body">
-      <aside className="wiz-left">
-        <section className="card info">
-          <h3>Деталь</h3>
-          <dl>
+      <aside className="wiz-left" aria-label="Контекст детали">
+        <StageContext root={reviewRoot}>
+          <dl className="stage-facts">
             <dt>Материал</dt><dd>{view.material_preview?.stale ? <span className="miss">Требует сверки</span>
               : view.material_preview?.value ? <>{view.material_preview.value}{view.material_preview.draft && " · нужна сверка"}</>
               : facts.material || <span className="miss">не прочитан с чертежа</span>}</dd>
@@ -639,29 +688,36 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, capt
             {facts.nitriding && <><dt>Термообработка</dt><dd>Азотирование{facts.nitriding_depth ? `, ${facts.nitriding_depth}` : ""}</dd></>}
             {facts.threads?.length > 0 && <><dt>Резьбы</dt><dd>{facts.threads.length}</dd></>}
           </dl>
-          <button className="btn wide" type="button" onClick={() => onOpenSource({file: view.part.file, page: 1, file_id: part})}>
-            <Icon name="pdf"/>Открыть чертёж</button>
-          {(n === 1 || n === 2) && <button className="btn wide" type="button" disabled={!!busy}
-            aria-expanded={visionConsent} onClick={() => setVisionConsent(v => !v)}>
-            <Icon name="agent"/>{busy === "vision" ? "Читаю чертёж…" : "Распознать чертёж ИИ"}
-          </button>}
-          {visionConsent && <div role="group" aria-label="Передача чертежа в ИИ">
+          <div className="stage-context-actions">
+            <button className="btn wide" type="button" onClick={() => onOpenSource({file: view.part.file, page: 1, file_id: part})}>
+              <Icon name="pdf"/>Открыть чертёж</button>
+            {(n === 1 || n === 2) && <button className="btn wide" type="button" disabled={!!busy} ref={visionTrigger}
+              aria-expanded={visionConsent} aria-controls={visionConsent ? "stage-vision-consent" : undefined} onClick={() => setVisionConsent(v => !v)}>
+              <Icon name="agent"/>{busy === "vision" ? "Читаю чертёж…" : "Распознать чертёж ИИ"}
+            </button>}
+          </div>
+          {visionConsent && <div className="stage-vision-consent" id="stage-vision-consent" role="group" aria-label="Передача чертежа в ИИ">
             <p className="reason">Страницы и текст PDF будут переданы во внешний ИИ-сервис. Продолжайте только если передача этого чертежа разрешена.</p>
             <button type="button" className="btn wide" onClick={readDrawing}>Передать PDF и распознать</button>
-            <button type="button" className="btn wide" onClick={() => setVisionConsent(false)}>Отмена</button>
+            <button type="button" className="btn wide" onClick={() => { setVisionConsent(false); visionTrigger.current?.focus(); }}>Отмена</button>
           </div>}
           {n === 1 && <button className="btn wide" type="button" disabled={!!busy || stale} onClick={() => setConsent("part")}>
             <Icon name="agent"/>{busy === "draft-part" ? "Предлагаю данные…" : partAction.label}
           </button>}
-        </section>
-        {parts.length > 1 && <section className="card info">
-          <h3>Другие детали</h3>
-          <div className="plist2">{parts.filter(p => p.id !== part).map(p => <button type="button" key={p.id} onClick={() => onPart(p)}>
-            <span>{p.title}</span><span className="count">{p.done} из 8</span></button>)}</div>
-        </section>}
+          {parts.length > 1 && <section className="stage-related">
+            <h3>Другие детали</h3>
+            <div className="plist2">{parts.filter(p => p.id !== part).map(p => <button type="button" key={p.id} onClick={() => onPart(p)}>
+              <span>{p.title}</span><span className="count">{p.done} из 8</span></button>)}</div>
+          </section>}
+        </StageContext>
       </aside>
 
-      <div className="wiz-main">
+      <div className="wiz-main" aria-label="Данные текущего этапа">
+        {s.state !== "new" && <h3 className="stage-data-title">{n === 2 ? "Операции и признаки с чертежа" : "Данные этапа"}</h3>}
+        {blocked.length > 0 && <button className="link stage-blocker-jump" type="button" onClick={() => {
+          blockerTitle.current?.focus({preventScroll: true});
+          blockerTitle.current?.scrollIntoView({block: "start"});
+        }}>К замечаниям: {blocked.length}</button>}
         {view.drawing_vision && <section className="card info">
           <h3>Чертёж: распознано ИИ, нужна сверка</h3>
           <p>Листов обработано: {view.drawing_vision.pages_analyzed} из {view.drawing_vision.total_pages}. Не используйте непроверенные размеры для производства.</p>
@@ -695,7 +751,7 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, capt
             const op = opInfo[key];
             const list = byOp.get(key);
             if (n === 2 && key !== "_") return null;
-            return <section className="group" key={key}>
+            return <section className="group stage-field-group" key={key}>
               <header>{op ? <><span className="code">{op.number}</span><h3>{op.title}</h3></> : <h3>{n === 2 ? "Признаки с чертежа" : "Общие данные"}</h3>}</header>
               {list.map(f => <FieldRow key={f.id} f={f} act={act} onOpen={onOpenSource} setDirty={setDirty} flash={focus === f.id} stepState={s.state}/>)}
             </section>;
@@ -704,12 +760,12 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, capt
       </div>
 
       <aside className="wiz-right">
-        <section className={"card todo " + s.state}>
-          <div className="todo-h"><span className="code acc">{n}</span><h3>{STEP_NAMES[n - 1]}</h3></div>
+        <section className={"card todo stage-review " + s.state} aria-labelledby="stage-review-title">
+          <div className="todo-h"><h3 id="stage-review-title">Сверка и действия</h3></div>
           <Status s={s}/>
           {s.state === "recheck" && view.fields.some(f => f.status === "confirmed") &&
             <p className="reason">«Ранее сверено» относится к прошлой проверке, не к текущей готовности этапа.</p>}
-          {n === 3 && <div>
+          {n === 3 && <div className="stage-review-links">
             {view.equipment_count === 0 && <p className="reason">В проекте нет станков. Добавьте PDF каталога или внесите оборудование вручную.</p>}
             <button type="button" className="btn wide" onClick={onCatalogFiles}><Icon name="up"/>Открыть загрузку каталога</button>
             <button type="button" className="btn wide" onClick={onEquipment}><Icon name="machine"/>Открыть оборудование</button>
@@ -720,16 +776,21 @@ export default function StepView({pid, part, n, focus, parts, onPart, onGo, capt
             {empty > 0 && <li className="q"><b>{empty}</b> пустых обязательных полей</li>}
             {pending > 0 && <li><b>{pending}</b> значений ждут сверки</li>}
           </ul>}
-          {blocked.length > 0 && <ul className="remarks result-targets" aria-label="Что мешает подтвердить этап">
+          {blocked.length > 0 && <section className="stage-blockers" aria-labelledby="stage-blockers-title">
+            <h4 id="stage-blockers-title" tabIndex={-1} ref={blockerTitle}>Что мешает подтвердить этап</h4>
+            <ul className="remarks result-targets">
             {blocked.map((b, idx) => <li key={b.step + b.field + idx}>
               <button className="remark-link" type="button" onClick={() => b.step === n ? goToField(b.field) : onGo(b.step, b.field)}>
                 <b>{opInfo[b.op]?.number}: </b>{b.text}<span className="remark-go">К полю этапа {b.step} ↗</span>
               </button>
             </li>)}
-          </ul>}
-          {primary && s.state !== "new" && <button className="btn primary big wide" type="button" disabled={!!busy} onClick={primary.do}>
-            {busy && busy !== "save" && busy !== "agent" ? <span className="spin" aria-hidden="true"/> : <Icon name={primary.icon}/>}{primary.label}</button>}
-          {s.state !== "new" && primary?.do !== compute && <button className="btn wide" type="button" disabled={!!busy} onClick={compute}><Icon name="refresh"/>Пересчитать этап</button>}
+            </ul>
+          </section>}
+          {s.state !== "new" && <div className="stage-review-actions">
+            {primary && <button className="btn primary big wide" type="button" disabled={!!busy} onClick={primary.do}>
+              {busy && busy !== "save" && busy !== "agent" ? <span className="spin" aria-hidden="true"/> : <Icon name={primary.icon}/>}{primary.label}</button>}
+            {primary?.do !== compute && <button className="btn wide" type="button" disabled={!!busy} onClick={compute}><Icon name="refresh"/>Пересчитать этап</button>}
+          </div>}
         </section>
         {s.state !== "new" && <section className="card ai-card">
           <div className="todo-h"><Icon name="agent"/><h3>{n === 8 ? "Нормы из источника" : "ИИ-помощник"}</h3></div>

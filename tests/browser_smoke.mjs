@@ -426,12 +426,25 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
       assert.ok(review.path.endsWith("/steps/1/agent-ask"));
       await eventually(()=>visible("ИИ проверяет поля…"));
       await reply(review.requestId,{
-        view:{...view,remarks:[{field:linked.id,text:"Тестовое замечание к полю."}]},
+        view:{...view,remarks:[{field:linked.id,text:"Тестовое замечание к полю."}],
+          drawing_vision:{pages_analyzed:1,total_pages:1,warnings:["Тестовое предупреждение чертежа."],fields:[
+            {label:"Тестовый размер",value:"54",unit:"мм",page:1,evidence:"Цитата с чертежа",confidence:"clear"}
+          ]}},
         model:"fixture",result:{applied:[],rejected:[]},
       });
       await eventually(()=>runJS("document.querySelector('.ai-card .stage-ai-remarks')?.textContent.includes('Тестовое замечание к полю.')"));
       await checkLayout(1440,900,"stage-review-dark-1440");
+      const drawing=".wiz-main .stage-data-block.card";
+      assert.ok(await visible("Тестовое предупреждение чертежа."));
+      assert.ok(await tap(drawing+" summary"));
+      await eventually(async()=>!await visible("Тестовое предупреждение чертежа."));
+      assert.ok(await visible("Чертёж: распознано ИИ, нужна сверка"));
+      assert.ok(await tap(drawing+" summary"));
+      await eventually(()=>visible("Тестовое предупреждение чертежа."));
+      const linkedBlock="document.getElementById("+JSON.stringify("f-"+linked.id)+").closest('.stage-data-block')";
+      assert.ok(await runJS("(()=>{const b="+linkedBlock+";b.querySelector('summary').click();return !b.open})()"));
       assert.ok(await tap(checkCard+" .stage-ai-remarks .remark-link"));
+      assert.equal(await runJS(linkedBlock+".open"),true,"A review link reopens a collapsed block");
       assert.equal(await runJS("document.activeElement.closest('.frow')?.id"),"f-"+linked.id);
       assert.ok(await clickText(checkCard+" button","Проверить поля с ИИ"));
       await eventually(()=>runJS("!!document.querySelector('dialog.ai-consent[open]')"));
@@ -667,7 +680,7 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
     await viewport(width,900);
     await eventually(()=>runJS("window.innerWidth==="+width));
     const overflow=await runJS(`(()=> {
-      const pairs=[['.wiz-main .group header h3','.group header'],
+      const pairs=[['.wiz-main .group .stage-data-title','.stage-data-title'],
         ['.wiz-main .choice .cur, .wiz-main .choice .reason','.fval'],
         ['.wiz-main .fmeta .src span','.fmeta']];
       const entries=pairs.map(([selector, parent])=>{
@@ -701,6 +714,19 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
   const third=original[2];
   await runJS("document.querySelector('.move-menu button').click()");
   await eventually(()=>runJS("document.querySelector('.ops-edit .orow input.text').value==="+JSON.stringify(third)+"&&document.querySelector('.ops-edit .orow input.num').value==='005'"));
+  const route=()=>runJS("document.querySelector('.ops-edit').closest('.stage-data-block').open");
+  const routeToggle="document.querySelector('.ops-edit').closest('.stage-data-block').querySelector('summary')";
+  assert.equal(await route(),true);
+  assert.ok(await runJS(routeToggle+".click();true"));
+  await eventually(async()=>!(await route()));
+  assert.equal(await runJS("document.querySelector('.ops-edit').getBoundingClientRect().height"),0,
+    "Collapsed route occupies no space");
+  assert.ok(await runJS(routeToggle+".focus();document.activeElement==="+routeToggle));
+  for(const type of ["keyDown","keyUp"]) await call("Input.dispatchKeyEvent",{type,key:" ",code:"Space",windowsVirtualKeyCode:32,
+    ...(type==="keyDown"?{text:" "}:{})});
+  await eventually(route);
+  assert.equal(await runJS("document.querySelector('.ops-edit .orow input.text').value"),third,
+    "The unsaved route order survives closing and reopening");
   await checkLayout(1100,800,"step-1100");
   await checkLayout(820,800,"step-820");
   await viewport(1440,900);

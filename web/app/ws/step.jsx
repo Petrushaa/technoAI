@@ -205,6 +205,26 @@ function FieldRow({f, act, onOpen, setDirty, flash, stepState}) {
   </div>;
 }
 
+function StageBlock({title, badge, hint, className = "group", bodyClass = "", children}) {
+  const [open, setOpen] = useState(true);
+  return <details className={className + " stage-data-block"} open={open}
+    onToggle={e => setOpen(e.currentTarget.open)}>
+    <summary className="stage-data-summary">
+      <h3>
+        {badge && <span className="code">{badge}</span>}
+        <span className="stage-data-title">{title}</span>
+        <span className="stage-fold" aria-hidden="true">
+          <span className="stage-fold-close">Свернуть</span><span className="stage-fold-open">Развернуть</span><Icon name="down"/>
+        </span>
+      </h3>
+    </summary>
+    <div className={"stage-data-body" + (bodyClass ? " " + bodyClass : "")}>
+      {hint && <p className="stage-data-hint muted">{hint}</p>}
+      {children}
+    </div>
+  </details>;
+}
+
 const renumber = l => l.map((o, i) => ({...o, number: String((i + 1) * 5).padStart(3, "0")}));
 
 function OpsEditor({ops, kinds = [], onSave, setDirty}) {
@@ -259,8 +279,8 @@ function OpsEditor({ops, kinds = [], onSave, setDirty}) {
     if (drag.to <= i && i < drag.from) return h;
     return 0;
   };
-  return <section className="group">
-    <header><h3>Операции маршрута</h3><span className="count">{list.length} операций · тяните строку за ручку слева или щёлкните по ней; номера пересчитаются</span></header>
+  return <StageBlock title="Операции маршрута"
+    hint={list.length + " операций · тяните строку за ручку слева или щёлкните по ней; номера пересчитаются"}>
     <ol className={"ops-edit" + (drag ? " sorting" : "")} ref={listRef}>
       {list.map((o, i) => <li key={o.id} className={"orow" + (drag?.from === i ? " dragging" : "")}
         style={drag ? {transform: `translateY(${drag.from === i ? drag.dy : shift(i)}px)`} : undefined}>
@@ -308,7 +328,7 @@ function OpsEditor({ops, kinds = [], onSave, setDirty}) {
         Смена вида сбросит данные этапов 3–8 только у операций {list.filter(o => resetsData.includes(o.id)).map(o => o.number).join(", ")}.</span>}
       {dirty && <span className="reason">Маршрут изменён и ещё не сохранён</span>}
     </div>
-  </section>;
+  </StageBlock>;
 }
 
 function AgentResult({res, fields, onClose, onField, stage}) {
@@ -659,8 +679,7 @@ export default function StepView({pid, part, n, focus, onGo, captureAdvance, cal
       </aside>
 
       <div className="wiz-main">
-        {view.drawing_vision && <section className="card info">
-          <h3>Чертёж: распознано ИИ, нужна сверка</h3>
+        {view.drawing_vision && <StageBlock className="card" bodyClass="info" title="Чертёж: распознано ИИ, нужна сверка">
           <p>Листов обработано: {view.drawing_vision.pages_analyzed} из {view.drawing_vision.total_pages}. Не используйте непроверенные размеры для производства.</p>
           {(view.drawing_vision.warnings || []).map((w, i) => <p className="reason" key={i}>{w}</p>)}
           <dl>{(view.drawing_vision.fields || []).map((f, i) => {
@@ -674,14 +693,13 @@ export default function StepView({pid, part, n, focus, onGo, captureAdvance, cal
               </dd>
             </div>;
           })}</dl>
-        </section>}
-        {s.state === "new" ? <section className="card blank-state">
+        </StageBlock>}
+        {s.state === "new" ? <StageBlock className="card" bodyClass="blank-state" title={STEP_NAMES[n - 1] + ": этап ещё не посчитан"}>
           <span className="big-ico"><Icon name={STEP_ICON(n)}/></span>
-          <h3>{STEP_NAMES[n - 1]}: этап ещё не посчитан</h3>
           <p>{STEP_HINT[n]}</p>
           <button className="btn primary big" type="button" disabled={!!busy} onClick={compute}>
             {busy === "compute" ? <span className="spin" aria-hidden="true"/> : <Icon name="play"/>}{STEP_VERB[n]}</button>
-        </section> : <>
+        </StageBlock> : <>
           {n === 2 && <OpsEditor ops={view.operations} kinds={view.operation_kinds} setDirty={setDirty}
             onSave={list => trackSave(async () => {
               const result = await run("ops", () => put(`${base}/operations`, {operations: list}));
@@ -692,10 +710,10 @@ export default function StepView({pid, part, n, focus, onGo, captureAdvance, cal
             const op = opInfo[key];
             const list = byOp.get(key);
             if (n === 2 && key !== "_") return null;
-            return <section className="group" key={key}>
-              <header>{op ? <><span className="code">{op.number}</span><h3>{op.title}</h3></> : <h3>{n === 2 ? "Признаки с чертежа" : "Общие данные"}</h3>}</header>
+            return <StageBlock key={key} badge={op?.number}
+              title={op ? op.title : n === 2 ? "Признаки с чертежа" : "Общие данные"}>
               {list.map(f => <FieldRow key={f.id} f={f} act={act} onOpen={onOpenSource} setDirty={setDirty} flash={focus === f.id} stepState={s.state}/>)}
-            </section>;
+            </StageBlock>;
           })}
         </>}
         <nav className="stage-footer" aria-label="Переход между этапами">

@@ -460,6 +460,30 @@ kbd{display:inline-flex;align-items:center;height:20px;padding:0 6px;border-radi
 .release-cards .export-secondary{appearance:none;background:var(--raise);color:var(--tx)}
 .release-cards .export-secondary:hover{background:var(--acc-soft);color:var(--tx)}
 .wiz-main .group{margin:0;border-radius:var(--r-card);box-shadow:var(--shadow),inset 0 0 0 1px var(--hl)}
+.wiz-main .stage-data-block{min-width:0}
+.stage-data-summary{display:block;cursor:pointer;list-style:none;padding:6px 12px;border-radius:inherit}
+.stage-data-summary::-webkit-details-marker{display:none}
+.stage-data-summary:focus-visible{outline:2px solid var(--acc-ink);outline-offset:-3px}
+.stage-data-summary h3{display:flex;align-items:center;gap:8px;min-height:44px;font-size:inherit;font-weight:600}
+.stage-data-title{min-width:0;flex:1}
+.stage-data-summary .code{flex:none}
+.stage-fold{display:inline-flex;align-items:center;gap:4px;flex:none;min-height:36px;padding:4px 8px;border-radius:7px;background:var(--raise);color:var(--tx);font-size:12px;line-height:1}
+.stage-data-summary:hover .stage-fold{background:var(--acc-soft);color:var(--acc-ink)}
+.stage-fold svg.i{width:15px;height:15px}
+.stage-fold-close,[open]>.stage-data-summary .stage-fold-open{display:none}
+[open]>.stage-data-summary .stage-fold-close{display:inline}
+[open]>.stage-data-summary .stage-fold svg.i{transform:rotate(180deg)}
+.stage-data-block[open]>.stage-data-summary{border-radius:var(--r-card) var(--r-card) 0 0;box-shadow:inset 0 -1px var(--hl)}
+.stage-data-block.group>.stage-data-summary{background:var(--sunk)}
+.stage-data-block:not([open])>.stage-data-body{display:none}
+.stage-data-body.info{padding-top:12px}
+.stage-data-body.blank-state{padding-top:22px}
+.stage-data-hint{margin:8px 14px 0;font-size:12px}
+@media (max-width:480px){
+  .stage-data-summary{padding-inline:9px}
+  .stage-data-summary h3{gap:6px}
+  .stage-fold{padding-inline:5px}
+}
 .wiz-main .frow{grid-template-columns:minmax(150px,.9fr) minmax(0,1.7fr)}
 .wiz-main .frow .fmeta{grid-column:2}
 .info{padding:16px;display:grid;gap:12px}

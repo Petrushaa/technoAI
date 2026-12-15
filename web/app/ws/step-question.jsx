@@ -8,22 +8,23 @@ export default function StepQuestion({base, n, partTitle, stageTitle, disabled, 
   const titleId = useId();
   const inputId = useId();
   const contextId = useId();
+  const shareId = useId();
   const [open, setOpen] = useState(false);
   const [question, setQuestion] = useState("");
-  const [consent, setConsent] = useState(false);
   const [includeFields, setIncludeFields] = useState(false);
   const [pending, setPending] = useState(false);
   const [messages, setMessages] = useState([]);
   const [error, setError] = useState("");
   const trigger = useRef(null);
   const title = useRef(null);
+  const composer = useRef(null);
   const log = useRef(null);
   const latest = useRef(null);
   const inFlight = useRef(false);
+  const wasPending = useRef(false);
 
   const close = () => {
     setOpen(false);
-    setConsent(false);
     trigger.current?.focus({preventScroll: true});
   };
 
@@ -41,19 +42,31 @@ export default function StepQuestion({base, n, partTitle, stageTitle, disabled, 
   }, [open, blocked]);
 
   useEffect(() => {
-    if (!open || !log.current) return;
+    const scrollArea = log.current;
+    if (!open || !scrollArea) return;
     // Keep the start of a long reply readable; never scroll the surrounding step.
-    log.current.scrollTop = latest.current?.offsetTop ?? log.current.scrollHeight;
-  }, [open, messages.length, pending]);
+    const showLatest = () => { scrollArea.scrollTop = latest.current?.offsetTop ?? scrollArea.scrollHeight; };
+    showLatest();
+    if (!error) return;
+    // On rotation the input may reflow and shrink the log. Keep the error visible.
+    const observer = new ResizeObserver(showLatest);
+    observer.observe(scrollArea);
+    return () => observer.disconnect();
+  }, [open, messages.length, pending, error]);
 
-  const send = async e => {
-    e.preventDefault();
+  useEffect(() => {
+    if (wasPending.current && !pending && open && !blocked && document.activeElement === document.body) {
+      composer.current?.focus({preventScroll: true});
+    }
+    wasPending.current = pending;
+  }, [open, pending, blocked]);
+
+  const send = async () => {
     const text = question.trim();
-    if (!text || !consent || inFlight.current || disabled || blocked) return;
+    if (!open || !text || inFlight.current || disabled || blocked) return;
     inFlight.current = true;
     setPending(true);
     setError("");
-    setConsent(false);
     try {
       const r = await post(`${base}/steps/${n}/ask-question`, {
         question: text, allow_external: true, include_fields: includeFields,
@@ -84,34 +97,38 @@ export default function StepQuestion({base, n, partTitle, stageTitle, disabled, 
       </header>
       <div className="stage-chat-log" role="log" aria-label="Вопросы и ответы" tabIndex={0} ref={log}>
         {!messages.length && !pending && <p className="reason">Задайте вопрос о текущем этапе. Ответ не меняет проект.</p>}
-        {messages.map((m, i) => <div className="stage-chat-exchange" key={i} ref={!pending && i === messages.length - 1 ? latest : null}>
+        {messages.map((m, i) => <div className="stage-chat-exchange" key={i} ref={!pending && !error && i === messages.length - 1 ? latest : null}>
           <p className="stage-chat-message"><b>Вы</b><span>{m.question}</span></p>
           <p className="stage-chat-message"><b>ИИ</b><span>{m.answer}</span></p>
         </div>)}
         {pending && <p className="stage-chat-message" ref={latest}><b>Вы</b><span>{question.trim()}</span></p>}
+        {error && <p className="stage-chat-message err" role="alert" ref={latest}>{error} Нажмите стрелку, чтобы повторить.</p>}
       </div>
-      <form onSubmit={send} className="stage-question-form">
-        <label htmlFor={inputId}>Ваш вопрос</label>
-        <textarea className="inp text" id={inputId} value={question} maxLength={1200} rows={2}
-          disabled={pending} placeholder="Например: что здесь нужно заполнить?"
-          onChange={e => { setQuestion(e.target.value); setConsent(false); }}/>
-        <label className="question-check">
-          <input type="checkbox" checked={includeFields} disabled={pending}
-            onChange={e => { setIncludeFields(e.target.checked); setConsent(false); }}/>
-          <span>Приложить значения полей текущего этапа</span>
-        </label>
-        <label className="question-check">
-          <input type="checkbox" checked={consent} disabled={pending} onChange={e => setConsent(e.target.checked)}/>
-          <span>{includeFields ? "Разрешаю отправить вопрос и значения полей во внешний ИИ-сервис."
-            : "Разрешаю отправить вопрос и название этапа во внешний ИИ-сервис."}</span>
-        </label>
-        <p className="reason">Чертёж, файлы и история чата не отправляются.</p>
-        {error && <p className="err" role="alert">{error} Чтобы повторить, заново подтвердите отправку.</p>}
-        <button className="btn primary wide" type="submit" disabled={!consent || !question.trim() || pending || disabled || blocked}>
-          {pending ? "ИИ отвечает…" : error ? "Повторить отправку" : "Отправить вопрос"}
-        </button>
+      <div className="stage-question-form">
+        <label className="sr" htmlFor={inputId}>Ваш вопрос</label>
+        <div className="stage-question-compose">
+          <button className="btn ghost stage-question-attach" type="button" aria-pressed={includeFields}
+            aria-label="Приложить значения полей этапа" aria-describedby={shareId}
+            title={includeFields ? "Убрать значения полей этапа" : "Приложить значения полей этапа"}
+            disabled={pending || blocked} onClick={() => setIncludeFields(v => !v)}>
+            <Icon name="clip"/>
+          </button>
+          <textarea className="inp text" id={inputId} ref={composer} value={question} maxLength={1200} rows={1}
+            disabled={pending} placeholder="Ваш вопрос"
+            onChange={e => { setQuestion(e.target.value); setError(""); }}/>
+          <button className="btn primary stage-question-send" type="button" onClick={send}
+            aria-label={pending ? "ИИ отвечает…" : error ? "Повторить отправку" : "Отправить вопрос"}
+            aria-describedby={shareId} title={error ? "Повторить отправку" : "Отправить вопрос"}
+            disabled={!question.trim() || pending || disabled || blocked}>
+            {pending ? <span className="spin" aria-hidden="true"/> : <Icon name="send"/>}
+          </button>
+        </div>
+        <p className="reason stage-question-share" id={shareId} aria-live="polite">
+          {includeFields ? "Во внешний ИИ: вопрос, этап и значения полей." : "Во внешний ИИ: вопрос и этап."}
+          {" "}Без файлов и истории.
+        </p>
         <span className="stage-chat-sr" role="status">{pending ? "ИИ отвечает…" : ""}</span>
-      </form>
+      </div>
     </section>
   </div>;
 }

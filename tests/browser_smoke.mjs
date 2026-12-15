@@ -235,15 +235,18 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
     const tap = selector => runJS("(q=>{const el=document.querySelector(q);if(!el)return false;el.click();return true})("+JSON.stringify(selector)+")");
     async function checkStageAssistant(){
       const trigger=".stage-chat-trigger", panel=".stage-chat-panel", form=".stage-question-form";
-      const field=form+" textarea", submit=form+" button[type=submit]";
-      const include=form+" .question-check:nth-of-type(2) input", consent=form+" .question-check:nth-of-type(3) input";
+      const field=form+" textarea", submit=form+" .stage-question-send";
+      const include=form+" .stage-question-attach";
       const checkCard=".wiz-right .ai-card";
-      const checked=q=>runJS("document.querySelector("+JSON.stringify(q)+").checked");
+      const included=()=>runJS("document.querySelector('.stage-question-attach').getAttribute('aria-pressed')==='true'");
+      const describedBy=()=>runJS("document.getElementById(document.querySelector('.stage-question-send').getAttribute('aria-describedby'))?.textContent");
+      const draftText=()=>runJS("document.querySelector('.stage-question-form textarea').value");
+      const focusSend=()=>runJS("(()=>{const b=document.querySelector('.stage-question-send');b.focus();return document.activeElement===b})()");
       const buttonDisabled=q=>runJS("document.querySelector("+JSON.stringify(q)+").disabled");
       const chatOpen=()=>runJS("document.querySelector('.stage-chat-trigger')?.getAttribute('aria-expanded')==='true'");
       const press=async(key,code,vk)=>{
         for(const type of ["keyDown","keyUp"]) await call("Input.dispatchKeyEvent",{type,key,code,windowsVirtualKeyCode:vk,
-          ...(type==="keyDown"&&key===" "?{text:" "}:{})});
+          ...(type==="keyDown"&&(key===" "||key==="Enter")?{text:key==="Enter"?"\r":" "}:{})});
       };
       const escape=()=>press("Escape","Escape",27);
       const triggerFocus=()=>runJS("document.activeElement===document.querySelector('.stage-chat-trigger')");
@@ -275,76 +278,134 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
       await eventually(chatOpen,5000);
       assert.equal(await runJS("document.activeElement===document.querySelector('.stage-chat-head h3')"),true);
       assert.equal(await runJS("document.querySelector('.stage-chat-head p').textContent.includes('Этап 1: Заготовка')"),true);
-      assert.equal(await checked(include),false);
-      assert.equal(await checked(consent),false);
-      assert.equal(await buttonDisabled(submit),true);
-      assert.ok(await tap(consent));
+      assert.equal(await included(),false);
+      assert.match(await describedBy(),/^Во внешний ИИ: вопрос и этап\. Без файлов и истории\.$/);
       assert.equal(await buttonDisabled(submit),true,"Blank question cannot be submitted");
-      assert.ok(await typeValue(field,"  Мой вопрос о заготовке  "));
-      await eventually(()=>buttonDisabled(submit));
-      const submitForm=()=>runJS("document.querySelector('.stage-question-form').requestSubmit()");
-      await submitForm();
-      assert.equal(stageRequests.length,0,"Typing/opening cannot send a request");
-      assert.ok(await tap(consent));
+      assert.ok(await tap(submit));
+      assert.ok(await typeValue(field,"   "));
+      assert.equal(await buttonDisabled(submit),true,"Whitespace cannot be submitted");
+      assert.ok(await typeValue(field,"Черновик"));
+      await eventually(async()=>!await buttonDisabled(submit));
+      await runJS("(()=>{const f=document.querySelector('.stage-question-form textarea');f.focus();f.setSelectionRange(f.value.length,f.value.length)})()");
+      await press("Enter","Enter",13);
+      await eventually(async()=>await draftText()==="Черновик\n");
       assert.ok(await tap(include));
-      assert.equal(await checked(consent),false,"Changing the shared data needs new consent");
+      assert.equal(await included(),true);
+      assert.match(await describedBy(),/этап и значения полей\. Без файлов и истории\./);
       await escape();
       await eventually(triggerFocus);
       assert.equal(await chatOpen(),false);
       assert.ok(await tap(trigger));
       await eventually(chatOpen);
-      assert.equal(await runJS("document.querySelector('.stage-question-form textarea').value"),"  Мой вопрос о заготовке  ");
-      assert.equal(await checked(consent),false);
+      assert.equal(await draftText(),"Черновик\n","Close and reopen preserve the draft");
+      assert.equal(await included(),true,"Close and reopen preserve the explicit choice");
+      assert.ok(await typeValue(field,"  Мой вопрос о заготовке  "));
+      assert.equal(await included(),true,"Editing a draft does not change the attachment choice");
       assert.ok(await tap(include));
-      assert.ok(await tap(consent));
-      await runJS("(()=>{const form=document.querySelector('.stage-question-form');form.requestSubmit();form.requestSubmit()})()");
+      assert.match(await describedBy(),/вопрос и этап\. Без файлов и истории\./);
+      await sleep(100);
+      assert.equal(stageRequests.length,0,"Opening, closing, typing, Enter in the draft and changing the attachment do not send");
+      await runJS("(()=>{const b=document.querySelector('.stage-question-send');b.click();b.click()})()");
       const first=await eventually(()=>stageRequests[0]);
       assert.deepEqual(first.body,{question:"Мой вопрос о заготовке",allow_external:true,include_fields:false});
       assert.ok(first.path.endsWith("/steps/1/ask-question"));
       assert.equal(stageRequests.length,1,"Double activation sends a single question");
-      await eventually(()=>visible("ИИ отвечает…"));
+      await eventually(()=>runJS("document.querySelector('.stage-question-send')?.getAttribute('aria-label')==='ИИ отвечает…'"));
+      assert.equal(await buttonDisabled(submit),true);
+      assert.equal(await buttonDisabled(include),true);
+      assert.equal(await buttonDisabled(field),true);
+      assert.ok(await tap(submit));
+      assert.equal(stageRequests.length,1,"Pending composer cannot send");
       assert.ok(await tap(panel+" .stage-chat-head button"));
       await eventually(triggerFocus);
       await reply(first.requestId,{answer:"Тестовый ответ. <img src=qa-should-not-load>\n"+"Пояснение по заготовке. ".repeat(110)});
       assert.ok(await tap(trigger));
       await eventually(()=>visible("Тестовый ответ."));
       assert.equal(await runJS("!!document.querySelector('.stage-chat-log img')"),false,"Answer stays plain text");
+      assert.equal(await draftText(),"");
+      assert.equal(await included(),false);
+
+      const fieldHeight=()=>runJS("document.querySelector('.stage-question-form textarea').getBoundingClientRect().height");
+      await viewport(320,568);
+      await eventually(()=>runJS("innerWidth===320"));
+      const single=await fieldHeight();
+      for(const [text,extraPx] of [["Одна\nДве",20],["Одна\nДве\nТри",40],["Одна\nДве\nТри\nЧетыре\nПять",40]]){
+        assert.ok(await typeValue(field,text));
+        assert.ok(Math.abs((await fieldHeight())-single-extraPx)<=2,"Composer grows only to 3 lines");
+      }
+      assert.equal(await runJS("(()=>{const f=document.querySelector('.stage-question-form textarea');return f.scrollHeight>f.clientHeight})()"),true);
+      assert.ok(await typeValue(field,""));
+      assert.equal(await fieldHeight(),single);
 
       for(const theme of ["light","dark"]){
         await viewport(1440,900);
         assert.ok(await tap(".side-head .theme button:nth-child("+(theme==="light"?1:2)+")"));
         await eventually(()=>runJS("document.documentElement.dataset.theme==="+JSON.stringify(theme)));
         for(const [w,h] of [[1440,900],[390,640],[320,568],[640,360],[390,360]]){
-          await checkLayout(w,h,"stage-chat-"+theme+"-"+w);
+          await checkLayout(w,h,"stage-chat-"+theme+"-"+w+"x"+h);
+          for(const attached of [false,true]){
+          if(await included()!==attached) assert.ok(await tap(include));
+          if(attached) await checkLayout(w,h,"stage-chat-fields-"+theme+"-"+w+"x"+h);
           const fits=await runJS(`(()=>{
             const node=q=>document.querySelector(q),box=q=>node(q).getBoundingClientRect();
             const p=box('.stage-chat-panel'),close=box('.stage-chat-head button'),form=node('.stage-question-form');
             form.scrollTop=form.scrollHeight;
-            const send=box('.stage-question-form button');
+            const send=box('.stage-question-send'), attach=box('.stage-question-attach'), field=box('.stage-question-compose textarea');
+            const note=box('.stage-question-share');
+            const hit=(q,b)=>node(q).contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2));
             const log=node('.stage-chat-log'),view=node('.view'),old=view.scrollTop;
             log.scrollTop=0;const canReadStart=log.scrollTop===0;
             log.scrollTop=log.scrollHeight;
             return p.left>=8&&p.right<=innerWidth-8&&p.top>=8&&p.bottom<innerHeight&&
-              close.width>=44&&close.top>=p.top&&send.bottom<=p.bottom&&send.top>=p.top&&
+              close.width>=44&&close.top>=p.top&&send.width>=44&&send.height>=44&&attach.width>=44&&attach.height>=44&&
+              send.bottom<=p.bottom&&send.top>=p.top&&attach.right<=field.left&&field.right<=send.left&&
+              note.top>=send.bottom&&note.bottom<=p.bottom&&form.scrollWidth<=form.clientWidth+1&&
               canReadStart&&log.scrollTop>0&&log.clientHeight>=55&&view.scrollTop===old&&
-              node('.stage-chat-panel').contains(document.elementFromPoint(close.left+close.width/2,close.top+close.height/2))&&
-              node('.stage-question-form button').contains(document.elementFromPoint(send.left+send.width/2,send.top+send.height/2));
+              hit('.stage-chat-head button',close)&&hit('.stage-question-attach',attach)&&hit('.stage-question-send',send);
           })()`);
-          assert.ok(fits,"Chat has readable answer, independent scroll, and reachable close/send at "+w+" "+theme);
+          assert.ok(fits,"Chat has readable answer, independent scroll, and reachable close/send at "+w+"x"+h+" "+theme+"; attached="+attached);
+          }
+          assert.ok(await tap(include));
         }
       }
       await viewport(1440,900);
-      assert.ok(await typeValue(field,"Новый вопрос с полями"));
+      assert.ok(await typeValue(field,"Вопрос перед правкой"));
       assert.ok(await tap(include));
-      assert.ok(await tap(consent));
-      await submitForm();
+      assert.ok(await typeValue(field,"Новый вопрос с полями\nПеренос для проверки\nИ ещё строка"));
+      assert.equal(await included(),true);
+      assert.match(await describedBy(),/значения полей/);
+      await sleep(100);
+      assert.equal(stageRequests.length,1,"Editing new text did not repeat the successful request");
+      await viewport(390,360);
+      await eventually(()=>runJS("innerWidth===390&&innerHeight===360"));
+      assert.ok(await focusSend());
+      assert.equal(await runJS("document.querySelector('.stage-question-send').matches(':focus-visible')"),true);
+      await press(" ","Space",32);
       const second=await eventually(()=>stageRequests[1]);
-      assert.deepEqual(second.body,{question:"Новый вопрос с полями",allow_external:true,include_fields:true});
+      assert.deepEqual(second.body,{question:"Новый вопрос с полями\nПеренос для проверки\nИ ещё строка",allow_external:true,include_fields:true});
       await testFailure(second.requestId,"Тестовая ошибка чата.");
-      await eventually(()=>runJS("document.querySelector('.stage-question-form [role=alert]')?.textContent.includes('Тестовая ошибка чата.')"));
-      assert.equal(await runJS("document.querySelector('.stage-question-form textarea').value"),"Новый вопрос с полями");
-      assert.equal(await buttonDisabled(submit),true,"Retry requires new consent");
+      await eventually(()=>runJS("document.querySelector('.stage-chat-log [role=alert]')?.textContent.includes('Тестовая ошибка чата.')"));
+      assert.equal(await draftText(),"Новый вопрос с полями\nПеренос для проверки\nИ ещё строка");
+      assert.equal(await included(),true);
+      assert.equal(await buttonDisabled(submit),false,"Retry is available only through the button");
+      assert.equal(await runJS("document.querySelector('.stage-question-send').getAttribute('aria-label')"),"Повторить отправку");
       assert.ok(await visible("Тестовый ответ."));
+      const errorShown=()=>runJS(`(()=>{
+        const node=q=>document.querySelector(q),box=q=>node(q).getBoundingClientRect();
+        const panel=box('.stage-chat-panel'),log=box('.stage-chat-log'),alert=box('.stage-chat-log [role=alert]');
+        const arrow=box('.stage-question-send'),note=box('.stage-question-share');
+        return alert.top>=log.top-1&&alert.top+Math.min(alert.height,38)<=log.bottom+1&&
+          arrow.top>=panel.top&&note.bottom<=panel.bottom&&
+          node('.stage-question-send').contains(document.elementFromPoint(arrow.left+arrow.width/2,arrow.top+arrow.height/2));
+      })()`);
+      for(const [w,h] of [[390,360],[640,360],[320,568]]){
+        await viewport(w,h);
+        await eventually(()=>runJS("innerWidth==="+w+"&&innerHeight==="+h));
+        await eventually(errorShown,5000);
+        await checkLayout(w,h,"stage-chat-error-fields-dark-"+w+"x"+h);
+      }
+      await viewport(1440,900);
+      await eventually(()=>runJS("innerWidth===1440"));
 
       const stepPath=first.path.replace(/^\/backend\//,"").replace(/\/ask-question$/,"");
       const view=await get(stepPath);
@@ -393,14 +454,15 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
       assert.ok(await tap(".side-project .run"));
       await eventually(()=>heldBatch);
       assert.equal(await runJS("document.querySelector('.stage-chat').inert"),true,"Chat obeys the batch interaction guard");
-      await submitForm();
+      assert.equal(await buttonDisabled(submit),true,"Send is disabled during batch");
+      assert.ok(await tap(submit));
       assert.equal(stageRequests.length,5);
       await testFailure(heldBatch,"Тестовое завершение пакета.");
       await eventually(()=>runJS("!document.querySelector('.stage-chat').inert"));
       assert.ok(await visible("Тестовый ответ."),"Review and batch state did not replace the chat");
-      assert.ok(await tap(consent));
-      await submitForm();
+      assert.ok(await tap(submit));
       const late=await eventually(()=>stageRequests[5]);
+      assert.deepEqual(late.body,second.body,"Retry uses the same draft and attachment state");
       assert.ok(await openStage(2));
       await eventually(()=>currentStage(2));
       assert.ok(await tap(trigger));
@@ -408,7 +470,7 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
       await reply(late.requestId,{answer:"Ответ от прежнего этапа"});
       await sleep(100);
       assert.equal(await runJS("document.querySelector('.stage-question-form textarea').value"),"");
-      assert.equal(await checked(include),false);
+      assert.equal(await included(),false);
       assert.equal(await visible("Тестовый ответ."),false);
       assert.equal(await visible("Ответ от прежнего этапа"),false);
       await escape();
@@ -416,7 +478,7 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
       await viewport(1440,900);
       assert.ok(await tap(".side-head .theme button:first-child"));
       await eventually(()=>runJS("document.documentElement.dataset.theme==='light'"));
-      console.log("STAGE_ASSISTANT_OK: four widths, two themes, fixed launcher, centered nav, chat consent/retry/isolation, linked review and batch guard");
+      console.log("STAGE_ASSISTANT_OK: four widths, two themes, fixed launcher, centered nav, compact composer/explicit send/retry/isolation, linked review and batch guard");
     }
     const railWidth = () => runJS("document.querySelector('.side').getBoundingClientRect().width");
     const markBeforeTheme=()=>runJS("(()=>{const mark=document.querySelector('.side-brand-theme .brand-mark');const theme=document.querySelector('.side-brand-theme .theme');if(!mark||!theme)return false;const a=mark.getBoundingClientRect(),b=theme.getBoundingClientRect();return a.width>0&&a.right<b.left&&Math.abs((a.top+a.bottom)-(b.top+b.bottom))<2})()");

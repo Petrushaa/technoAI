@@ -721,12 +721,16 @@ a.btn{text-decoration:none}
 .stage-chat-message{margin:0;padding:8px 10px;display:grid;gap:4px;background:var(--sunk);border-radius:8px;font-size:13px}
 .stage-chat-message:first-child{background:var(--acc-soft)}
 .stage-chat-message span{overflow-wrap:anywhere;white-space:pre-wrap}
-.stage-question-form{display:grid;gap:8px;min-width:0;max-height:52dvh;overflow-y:auto;overscroll-behavior:contain;padding:10px 16px 14px;border-top:1px solid var(--hl2)}
-.stage-question-form textarea{width:100%;height:auto;min-height:56px;max-height:22dvh;resize:vertical;line-height:1.45;padding:8px}
+.stage-question-form{display:grid;gap:7px;min-width:0;max-height:52dvh;overflow-y:auto;overscroll-behavior:contain;padding:10px 12px 12px;border-top:1px solid var(--hl2)}
+.stage-question-compose{display:grid;grid-template-columns:44px minmax(0,1fr) 44px;align-items:end;gap:6px;min-width:0}
+.stage-question-compose textarea{field-sizing:content;min-width:0;width:100%;height:auto;min-height:44px;max-height:84px;resize:none;line-height:20px;padding:11px 10px}
 .stage-question-form p{margin:0;overflow-wrap:anywhere}
-.stage-question-form button{min-height:44px;height:auto;white-space:normal}
-.question-check{display:flex;align-items:flex-start;gap:8px;font-size:13px;line-height:1.35;color:var(--sec);overflow-wrap:anywhere}
-.question-check input{flex:none;margin-top:3px;accent-color:var(--acc)}
+.stage-question-form .stage-question-share{margin-inline:3px;color:var(--sec)}
+.stage-question-form .stage-question-attach,.stage-question-form .stage-question-send{height:44px;width:44px;padding:0;border-radius:50%}
+.stage-question-attach[aria-pressed="true"]{color:var(--acc-ink);background:var(--acc-soft);box-shadow:inset 0 0 0 1px var(--acc-line)}
+.stage-question-attach[aria-pressed="true"]:hover{background:var(--acc-soft)}
+.stage-question-attach .i,.stage-question-send .i{width:20px;height:20px}
+@media(max-height:400px){.stage-question-compose textarea{max-height:64px}}
 .stage-chat-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .stage-chat .btn:focus-visible,.stage-chat-head h3:focus-visible{outline:2px solid var(--acc);outline-offset:3px}
 .app:has(.stage-chat) .toast{bottom:max(86px,calc(env(safe-area-inset-bottom) + 62px));max-width:min(440px,calc(100vw - 32px));pointer-events:none}

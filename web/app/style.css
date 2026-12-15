@@ -746,3 +746,68 @@ a.btn{text-decoration:none}
   .side-head .side-toggle{display:none}
   .side-head .only-narrow{display:inline-grid}
 }
+
+/* Проектные вопросы, техническое задание и файлы */
+.work-section{display:grid;gap:14px;max-width:1200px;min-width:0;margin:0 auto;padding:0 24px 32px}
+.work-section-head{display:grid;gap:5px;padding:2px 0;min-width:0}
+.work-section h1{font-size:clamp(24px,3vw,34px);line-height:1.13;letter-spacing:-.02em}
+.work-section h2{font-size:18px;line-height:24px;font-weight:600}
+.work-section-head p,.work-secondary{color:var(--sec);font-size:13px;line-height:19px;overflow-wrap:anywhere}
+.work-section-head span{font-weight:500;color:var(--tx)}
+.work-panel{display:grid;min-width:0;gap:10px;padding:16px 20px}
+.work-panel h2 .count{margin-left:3px;color:var(--sec)}
+.work-section :is(button,input,[tabindex]):focus-visible{outline:2px solid var(--acc-ink);outline-offset:2px}
+.work-before-calc{display:flex;align-items:center;justify-content:space-between;gap:8px 14px;flex-wrap:wrap}
+.work-feedback{color:var(--neg);overflow-wrap:anywhere}
+.work-secondary-button,.work-more{min-height:44px;width:fit-content;max-width:100%;height:auto;white-space:normal;text-align:left}
+.work-panel .drop{min-width:0;background:var(--sunk)}
+.work-panel .drop.over{background:var(--acc-soft)}
+.work-panel .drop .was{color:var(--sec)}
+.work-file-list,.work-question-list{list-style:none;padding:0;margin:0;min-width:0}
+.work-file-list>li,.work-question-list>li{border-top:1px solid var(--hl);min-width:0;padding:9px 0}
+.work-file-list>li{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) max-content auto;gap:8px 14px;align-items:center}
+.work-file-name{display:flex;gap:8px;align-items:start;min-width:0}
+.work-file-name>svg{margin-top:3px;color:var(--acc-ink)}
+.work-file-name :is(button,strong){text-align:left;overflow-wrap:anywhere;white-space:normal;min-width:0}
+.work-file-name button{padding:0;min-height:28px;display:inline-flex;align-items:center}
+.work-file-role{display:grid;gap:2px;min-width:0;overflow-wrap:anywhere}
+.work-file-role strong{font-weight:500}
+.work-file-role small,.work-file-size{color:var(--sec);font-size:12px;line-height:17px}
+.work-file-size{font-family:var(--mono)}
+.work-file-issue{color:var(--warn);font-size:12px}
+.work-file-list .work-file-remove{min-height:44px;width:44px}
+.work-files .notes{min-width:0;overflow-wrap:anywhere}
+.work-file-dialog{width:min(440px,calc(100vw - 32px));color:var(--tx);border:1px solid var(--hl2);padding:20px;overflow-wrap:anywhere}
+.work-file-dialog::backdrop{background:rgb(10 17 25 / 58%)}
+.work-file-dialog p{margin:8px 0;color:var(--sec)}
+.work-file-dialog-actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px;margin-top:16px}
+.work-file-dialog-actions button{min-height:44px}
+.work-question-list>li{display:flex;align-items:center;justify-content:space-between;gap:8px 16px}
+.work-question-context{display:grid;gap:2px;min-width:0;overflow-wrap:anywhere}
+.work-question-context p,.work-issue-kind span{color:var(--sec);font-size:13px}
+.work-issue-kind{font-size:12px;font-weight:500;color:var(--info)}
+.work-issue-kind.recheck{color:var(--neg)}
+.work-issue-kind.empty{color:var(--warn)}
+.work-question-list button{flex:none}
+.work-task-params{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 24px;margin:0}
+.work-task-params dt{color:var(--sec);font-size:12px}
+.work-task-params dd{margin:2px 0 0;overflow-wrap:anywhere}
+.work-batch{display:grid;gap:7px;border-top:1px solid var(--hl);padding-top:10px}
+.work-batch label{font-weight:600}
+.work-batch-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.work-batch-controls input{height:44px;width:min(144px,100%);min-width:0}
+.work-batch-controls input[aria-invalid="true"]{border:1px solid var(--neg)}
+.work-task-text{display:grid;gap:9px;max-width:76ch;line-height:1.55;overflow-wrap:anywhere}
+@media (max-width:900px){.work-section{padding-inline:8px}.work-panel{padding:14px}}
+@media (max-width:640px){
+  .work-file-list>li{grid-template-columns:minmax(0,1fr) max-content auto;row-gap:2px}
+  .work-file-name{grid-column:1/3}
+  .work-file-name button{min-height:44px}
+  .work-file-role{grid-column:1}
+  .work-file-remove{grid-column:3;grid-row:1/3}
+}
+@media (max-width:440px){
+  .work-question-list>li{align-items:flex-start;flex-direction:column}
+  .work-question-list button{min-height:44px}
+  .work-task-params{gap:10px}
+}

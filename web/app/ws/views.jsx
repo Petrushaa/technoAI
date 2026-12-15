@@ -1,7 +1,6 @@
 "use client";
 import {useCallback, useEffect, useRef, useState} from "react";
 import Icon, {Status} from "./icons";
-import {Confirm} from "./plant";
 import {API, get, del, upload, fmt, kb, ACCEPT, STEP_HINT} from "../api.mjs";
 import {readNumberEntry} from "./number-entry.mjs";
 import {useDraftInput} from "./use-draft-input.mjs";
@@ -222,45 +221,136 @@ function FileWarnings({warnings, onMore}) {
   </section>;
 }
 
+function ProjectFileConfirm({file, onCancel, onConfirm}) {
+  const box = useRef(null);
+  const cancel = useRef(null);
+  useEffect(() => {
+    if (!box.current.open) box.current.showModal();
+    cancel.current.focus();
+  }, []);
+  const close = action => { box.current.close(); action(); };
+  const effect = file.role === "Чертёж" ? "Деталь по этому чертежу и все её шаги будут удалены."
+    : file.role === "Каталог оборудования" ? "Справочник будет перечитан без этого файла; ручные правки в нём пропадут."
+    : "Файл больше не будет учитываться в проекте.";
+  return <dialog ref={box} className="card work-file-dialog" role="alertdialog"
+    aria-labelledby="work-file-dialog-title" aria-describedby="work-file-dialog-description"
+    onCancel={e => { e.preventDefault(); close(onCancel); }}
+    onClick={e => {
+      if (e.target !== e.currentTarget) return;
+      const r = e.currentTarget.getBoundingClientRect();
+      if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) close(onCancel);
+    }}>
+    <h2 id="work-file-dialog-title">Убрать файл?</h2>
+    <p id="work-file-dialog-description">«{file.name}». {effect}</p>
+    <div className="work-file-dialog-actions">
+      <button className="btn" type="button" ref={cancel} onClick={() => close(onCancel)}>Отмена</button>
+      <button className="btn primary" type="button" onClick={() => close(onConfirm)}>Убрать</button>
+    </div>
+  </dialog>;
+}
+
 /** Файлы проекта: что программа распознала, добавить и убрать файлы. */
 export function FilesView({ov, onChanged, onOpen, toast}) {
   const pid = ov.project.id;
+  const path = `/api/ws/projects/${pid}/files`;
   const [data, setData] = useState(null);
+  const [loadError, setLoadError] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [loading, setLoading] = useState(true);
   const [ask, setAsk] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const load = () => get(`/api/ws/projects/${pid}/files`).then(setData).catch(e => toast(e.message, true));
-  useEffect(() => { load(); }, [pid, ov.project.updated]);
-  const add = async files => {
-    setBusy(true);
+  const [busy, setBusy] = useState("");
+  const request = useRef(0);
+  const active = useRef(false);
+  const removeTrigger = useRef(null);
+  const actionAlert = useRef(null);
+  const fileList = useRef(null);
+  const load = useCallback(async () => {
+    const version = ++request.current;
+    setLoading(true);
+    setLoadError("");
     try {
-      const r = await upload(`/api/ws/projects/${pid}/files`, files);
-      setData(r); onChanged();
-      if (r.refused.length) toast(r.refused.map(x => `${x.name}: ${x.why}`).join(" "), true);
-      else toast(`Загружено файлов: ${r.saved.length}. Новые детали появились слева — нажмите «Рассчитать черновики по всем деталям».`);
-    } catch (e) { toast(e.message, true); } finally { setBusy(false); }
+      const result = await get(path);
+      if (version === request.current) setData(result);
+    } catch (e) {
+      if (version === request.current) setLoadError(e.message);
+    } finally {
+      if (version === request.current) setLoading(false);
+    }
+  }, [path]);
+  useEffect(() => { void load(); return () => { request.current++; }; }, [load, ov.project.updated]);
+  const run = async (label, fn) => {
+    if (active.current || !data?.own) return;
+    active.current = true;
+    setBusy(label);
+    setActionError("");
+    try { await fn(); }
+    catch (e) {
+      setActionError(e.message);
+      if (label === "remove") requestAnimationFrame(() => actionAlert.current?.focus());
+    }
+    finally { active.current = false; setBusy(""); }
   };
-  const remove = f => setAsk({
-    text: `Убрать «${f.name}» из проекта? ` + (f.role === "Чертёж" ? "Деталь по этому чертежу и все её шаги будут удалены." :
-      f.role === "Каталог оборудования" ? "Справочник будет перечитан без этого файла, ручные правки в нём пропадут." : "Файл больше не будет учитываться."),
-    yes: "Убрать", go: async () => { try { setData(await del(`/api/ws/projects/${pid}/files/${f.id}`)); onChanged(); } catch (e) { toast(e.message, true); } }});
-  const files = data?.files || [];
-  return <div className="page">
-    <div className="part-head"><h1>Файлы проекта</h1><span className="sub">{files.length ? `${files.length} ${plural(files.length, "файл", "файла", "файлов")}` : ""}</span></div>
-    <p className="lead">Роль файла программа определяет по содержимому, а не по имени. Если файл с таким именем уже есть, он заменяется.</p>
-    <p className="was">{STOCK_UPLOAD_HINT}</p>
-    <Drop onFiles={add} busy={busy} label={busy ? "Загружаю и распознаю…" : "Добавить файлы в проект"}/>
-    {data && !data.own && <p className="was">Это старый проект: он читает общую папку комплекта. Новые файлы сюда добавить нельзя — создайте новый проект.</p>}
+  const apply = result => {
+    request.current++;
+    setData(result);
+    setLoading(false);
+    setLoadError("");
+    onChanged();
+  };
+  const add = files => run("upload", async () => {
+    const r = await upload(path, files);
+    apply(r);
+    if (r.refused.length) setActionError(r.refused.map(x => `${x.name}: ${x.why}`).join(" "));
+    if (r.saved.length) toast(`Загружено файлов: ${r.saved.length}. Черновики можно рассчитать на обзоре проекта.`);
+  });
+  const remove = file => run("remove", async () => {
+    apply(await del(`${path}/${file.id}`));
+    fileList.current?.focus();
+  });
+  const library = data?.files || [];
+  return <div className="work-section work-files">
+    <header className="work-section-head"><h1>Файлы проекта</h1>
+      <p>TechnoAI предлагает роль файла. Проверьте, как он распознан.</p>
+    </header>
+    {data?.own && <section className="card work-panel" aria-labelledby="work-upload-title">
+      <h2 id="work-upload-title">Добавить файлы</h2>
+      <Drop onFiles={add} busy={!!busy} label="Перетащите файлы сюда" details="PDF, XLSX, DOCX, DOC, DJVU · до 24 МиБ на файл · до 40 файлов"/>
+      {busy === "upload" && <p className="work-secondary" role="status">Загружаю и распознаю файлы…</p>}
+      <p className="work-secondary">Чтобы заменить файл, загрузите файл с тем же именем.</p>
+      <p className="work-secondary">{STOCK_UPLOAD_HINT}</p>
+    </section>}
+    {data && !data.own && <p className="note work-file-readonly"><b>Только чтение.</b> Этот проект использует общий комплект. Чтобы добавить или заменить файлы, создайте новый проект.</p>}
+    {actionError && <p className="note warn work-feedback" role="alert" ref={actionAlert} tabIndex={-1}>{actionError}</p>}
+    {loadError && <section className="card work-panel" aria-label="Ошибка загрузки списка">
+      <p role="alert">Не удалось загрузить список файлов. {loadError}</p>
+      <button className="btn work-secondary-button" type="button" disabled={!!busy} onClick={load}>Повторить</button>
+    </section>}
     <FileWarnings warnings={data?.warnings}/>
-    {!data ? <p className="was">Читаю файлы…</p> : files.length === 0 ? <p className="was">Файлов пока нет.</p> :
-      <table className="tbl files"><thead><tr><th>Файл</th><th>Распознан как</th><th>Что даёт</th><th className="numc">Размер</th><th/></tr></thead>
-        <tbody>{files.map(f => <tr key={f.id}>
-          <td><Icon name={ROLE[f.role] || "file"}/> {/\.pdf$/i.test(f.name) ? <button className="link" type="button" onClick={() => onOpen(f, data.warnings)}>{f.name}</button> : f.name}</td>
-          <td>{f.role && !/^[a-z]+$/.test(f.role) ? f.role : "не распознан"}{f.status !== "прочитан" && <div className="was">{f.status}</div>}</td>
-          <td className="was">{ROLE_HINT[f.role] || "справочно"}</td>
-          <td className="numc">{kb(f.size)}</td>
-          <td className="numc">{data.own && <button className="btn small ghost" type="button" aria-label={"Убрать " + f.name} onClick={() => remove(f)}><Icon name="trash"/></button>}</td>
-        </tr>)}</tbody></table>}
-    {ask && <Confirm text={ask.text} yes={ask.yes} onYes={ask.go} onClose={() => setAsk(null)}/>}
+    <section className="card work-panel work-file-index" aria-labelledby="work-file-count">
+      <h2 id="work-file-count" tabIndex={-1} ref={fileList}>Файлы {data && <span className="count">{library.length}</span>}</h2>
+      {loading && <p className="work-secondary" role="status">Читаю список файлов…</p>}
+      {data && !loading && !loadError && library.length === 0 && <p className="work-secondary">Файлов пока нет.</p>}
+      {library.length > 0 && <ul className="work-file-list" aria-label="Документы проекта">
+        {library.map(f => <li key={f.id}>
+          <div className="work-file-name">
+            <Icon name={ROLE[f.role] || "file"}/>
+            {/\.pdf$/i.test(f.name) ? <button className="link" type="button" onClick={() => onOpen(f, data.warnings)}>{f.name}</button> : <strong>{f.name}</strong>}
+          </div>
+          <div className="work-file-role">
+            <strong>{f.role && !/^[a-z]+$/.test(f.role) ? f.role : "Вложение"}</strong>
+            <small>{ROLE_HINT[f.role] || "Хранится справочно"}</small>
+            {f.status && f.status !== "прочитан" && <span className="work-file-issue">{f.status}</span>}
+          </div>
+          <span className="work-file-size">{kb(f.size)}</span>
+          {data.own && <button className="btn icon ghost work-file-remove" type="button" disabled={!!busy}
+            aria-label={"Убрать " + f.name} onClick={e => { removeTrigger.current = e.currentTarget; setAsk(f); }}>
+            <Icon name="trash"/></button>}
+        </li>)}
+      </ul>}
+    </section>
+    {ask && <ProjectFileConfirm file={ask}
+      onCancel={() => { setAsk(null); removeTrigger.current?.focus(); }}
+      onConfirm={() => { setAsk(null); void remove(ask); }}/>}
   </div>;
 }
 
@@ -409,25 +499,63 @@ function Problem({x, onOpenStep, onTask}) {
   </button>;
 }
 
-export function ProblemsView({ov, onOpenStep, onTask}) {
-  const groups = [];
-  for (const x of ov.problems) {
-    const key = x.step ? `Этап ${x.step}. ${STEPS8[x.step - 1]}` : "Проект";
-    let g = groups.find(y => y.key === key);
-    if (!g) groups.push(g = {key, list: []});
-    g.list.push(x);
+export function ProblemsView({ov, onOpenStep, onGo}) {
+  const [visibleCounts, setVisibleCounts] = useState({});
+  const groups = new Map();
+  for (const q of ov.problems) {
+    const key = q.step || 0;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(q);
   }
-  groups.sort((a, b) => (a.key === "Проект" ? -1 : b.key === "Проект" ? 1 : a.key.localeCompare(b.key, "ru", {numeric: true})));
-  return <div className="page">
-    {ov.problems.length === 0 && <section className="card"><p className="ok-msg">{noOpenProblemsText(ov.stats)}</p></section>}
-    {groups.map(g => <section className="card qcard" key={g.key}>
-      <h3>{g.key} <span className="count">{g.list.length}</span></h3>
-      {g.list.slice(0, 200).map((x, i) => <Problem key={i} x={x} onOpenStep={onOpenStep} onTask={onTask}/>)}
-    </section>)}
+  const started = ov.parts.some(p => p.started);
+  const done = ov.stats.steps_total > 0 && ov.stats.steps_confirmed === ov.stats.steps_total;
+  const emptyText = !started && ov.parts.length ? "Черновики ещё не посчитаны. Вопросы по деталям появятся после расчёта."
+    : done && ov.problems.length === 0 ? "Все этапы сверены. Открытых вопросов нет."
+    : noOpenProblemsText(ov.stats);
+  const open = q => q.part ? onOpenStep(q.part, q.step, q.field)
+    : q.field === "files" ? onGo("files") : onGo("task", q.field === "batch" ? "batch" : null);
+  const action = q => q.part ? q.field ? "К полю" : q.step === 2 ? "К маршруту" : "Открыть этап"
+    : q.field === "files" ? "К файлам" : q.field === "batch" ? "Задать партию" : "Открыть ТЗ";
+  return <div className="work-section work-questions">
+    <header className="work-section-head"><h1>Вопросы по проекту</h1>
+      <p>{ov.problems.length ? `${ov.problems.length} ${plural(ov.problems.length, "открытый вопрос", "открытых вопроса", "открытых вопросов")}. Откройте нужное поле, чтобы проверить данные.` : emptyText}</p>
+    </header>
+    {!started && ov.parts.length > 0 && ov.problems.length > 0 && <div className="note work-before-calc">
+      <span>{emptyText}</span><button className="link" type="button" onClick={() => onGo("overview")}>К обзору проекта</button>
+    </div>}
+    {[...groups.keys()].sort((a, b) => a - b).map(n => {
+      const list = groups.get(n);
+      const limit = visibleCounts[n] || 12;
+      return <section className="card work-panel" key={n} aria-labelledby={"work-question-group-" + n}>
+        <h2 id={"work-question-group-" + n}>{n ? `Этап ${n}. ${STEPS8[n - 1]}` : "Параметры проекта"} <span className="count">{list.length}</span></h2>
+        <ul className="work-question-list">
+          {list.slice(0, limit).map((q, i) => <li key={i}>
+            <div className="work-question-context">
+              <small className={"work-issue-kind " + q.kind}>{q.kind === "recheck" ? "Повторная сверка" : q.part ? "Нужны данные" : "Проект"}
+                {q.part && <span> · {q.part_title}</span>}</small>
+              <strong>{q.label || "Проверьте данные операции"}</strong>
+              <p>{q.field === "batch" && !q.part ? "Без размера партии не считается Тшт-к. Черновики можно рассчитать." : q.text}</p>
+            </div>
+            <button type="button" className="btn work-secondary-button"
+              aria-label={q.part ? action(q) + ": " + (q.label || q.step_title) + " · " + q.part_title : undefined} onClick={() => open(q)}>
+              {action(q)}<Icon name="chev"/>
+            </button>
+          </li>)}
+        </ul>
+        {list.length > limit && <button className="link work-more" type="button"
+          onClick={() => setVisibleCounts(prev => ({...prev, [n]: limit + 12}))}>Показать ещё</button>}
+      </section>;
+    })}
+    {ov.problems.length === 0 && <section className="card work-panel">
+      <h2>{done ? "Сверка завершена" : started ? "Нет открытых вопросов" : ov.parts.length ? "Расчёт ещё не запускали" : "Нужны чертежи"}</h2>
+      <button className="btn work-secondary-button" type="button" onClick={() => onGo(ov.parts.length ? "overview" : "files")}>
+        {ov.parts.length ? "К обзору проекта" : "К файлам проекта"}
+      </button>
+    </section>}
   </div>;
 }
 
-export function TaskView({ov, onSaveBatch, toast, trackSave, setDirty, focusBatch}) {
+export function TaskView({ov, onSaveBatch, toast, trackSave, setDirty, focusBatch, onFiles}) {
   const batchControl = useRef(null);
   useEffect(() => {
     if (!focusBatch) return;
@@ -454,29 +582,41 @@ export function TaskView({ov, onSaveBatch, toast, trackSave, setDirty, focusBatc
       } catch (e) { setError(e.message); }
     }));
   };
-  return <div className="page">
-    <div className="part-head"><h1>Техническое задание</h1><span className="sub">{ov.task.file}</span></div>
-    <h2 className="section-title">Параметры проекта</h2>
-    <dl className="kv">
-      <dt>Тип производства</dt><dd>{ov.task.production || "не прочитан"} <span className="was">из ТЗ</span></dd>
-      <dt>Коэффициент загрузки</dt><dd className="mono">{fmt(ov.task.load_factor) || "—"} <span className="was">из ТЗ</span></dd>
-      <dt><label htmlFor="batch">Размер партии, шт</label></dt>
-      <dd style={{display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap"}}>
-        <input id="batch" ref={batchControl} className={"inp num" + (batch.value === "" ? " empty" : "")} style={{maxWidth: 140}}
-          value={batch.value} placeholder="не задан" inputMode="numeric"
-          aria-invalid={error ? true : undefined} aria-describedby={error ? "batch-error" : undefined}
-          onChange={e => { setError(""); batch.edit(e.target.value); }} onBlur={save}
-          onKeyDown={e => {
-            if (e.key === "Enter") e.currentTarget.blur();
-            if (e.key === "Escape") { setError(""); batch.edit(batch.committed()); }
-          }}/>
-        {error && <span id="batch-error" className="reason" role="alert">{error}</span>}
-        {batch.saving && <span className="reason" role="status">Сохраняю размер партии…</span>}
-        {batch.dirty && !batch.saving && <button className="btn small" type="button" onClick={save}>Сохранить размер партии</button>}
-        <span className="reason">В ТЗ не указан. Нужен только для Тшт-к = Тшт + Тпз / партия.</span></dd>
-    </dl>
-    <h2 className="section-title">Текст ТЗ</h2>
-    <div className="paras">{ov.task.paragraphs.length ? ov.task.paragraphs.map((p, i) => <p key={i}>{p}</p>) : <p>Текст ТЗ не прочитан.</p>}</div>
+  return <div className="work-section work-task">
+    <header className="work-section-head"><h1>Техническое задание</h1>
+      <p>{ov.task.file ? <>Источник: <span>{ov.task.file}</span> <button className="link" type="button" onClick={onFiles}>Файлы проекта</button></>
+        : "Файл технического задания не распознан. Параметры, которых нет в ТЗ, остаются незаполненными."}</p>
+    </header>
+    <section className="card work-panel" aria-labelledby="work-task-params">
+      <h2 id="work-task-params">Параметры проекта</h2>
+      <dl className="work-task-params">
+        <div><dt>Тип производства</dt><dd>{ov.task.production || "Не указан в ТЗ"}</dd></div>
+        <div><dt>Коэффициент загрузки</dt><dd className="mono">{fmt(ov.task.load_factor) || "Не указан в ТЗ"}</dd></div>
+      </dl>
+      <div className="work-batch">
+        <label htmlFor="batch">Размер партии</label>
+        <div className="work-batch-controls">
+          <input id="batch" ref={batchControl} className={"inp num" + (batch.value === "" ? " empty" : "")}
+            value={batch.value} placeholder="Не задан" inputMode="numeric"
+            aria-invalid={error ? true : undefined} aria-describedby={error ? "batch-unit batch-hint batch-error" : "batch-unit batch-hint"}
+            onChange={e => { setError(""); batch.edit(e.target.value); }} onBlur={save}
+            onKeyDown={e => {
+              if (e.key === "Enter") e.currentTarget.blur();
+              if (e.key === "Escape") { setError(""); batch.edit(batch.committed()); }
+            }}/>
+          <span id="batch-unit">шт.</span>
+          {batch.saving && <span className="work-secondary" role="status">Сохраняю размер партии…</span>}
+          {batch.dirty && !batch.saving && <button className="btn work-secondary-button" type="button" onClick={save}>Сохранить размер партии</button>}
+        </div>
+        <p id="batch-hint" className="work-secondary">Партия нужна для Тшт-к = Тшт + Тпз / партия. Тшт и Тпз считаются и без неё.</p>
+        {error && <p id="batch-error" className="work-feedback" role="alert">{error}</p>}
+      </div>
+    </section>
+    <section className="card work-panel" aria-labelledby="work-task-text">
+      <h2 id="work-task-text">Текст ТЗ</h2>
+      {ov.task.paragraphs.length ? <div className="work-task-text">{ov.task.paragraphs.map((p, i) => <p key={i}>{p}</p>)}</div>
+        : <p className="work-secondary">Текст ТЗ не прочитан.</p>}
+    </section>
   </div>;
 }
 

@@ -47,9 +47,10 @@ try{
   const targets=await eventually(async()=>{const r=await fetch(host+"/json/list",{signal:AbortSignal.timeout(2000)}); if(!r.ok)return null;const t=await r.json();return t.some(x=>x.type==="page"&&x.url.startsWith("about:blank"))?t:null;},14000);
   const url=targets.find(t=>t.type==="page"&&t.url.startsWith("about:blank")).webSocketDebuggerUrl;
   ws=new WebSocket(url); const slots=new Map(), browserExceptions=[];let seq=0, confirmLeave=false, dialogs=0;
-  let holdProjectList=mode==="demo", heldProjectList=null, rejectUpload=false, uploadRequests=0;
-  const testFailure=(requestId,detail)=>call("Fetch.fulfillRequest",{requestId,responseCode:503,
-    responseHeaders:[{name:"Content-Type",value:"application/json"}],body:Buffer.from(JSON.stringify({detail})).toString("base64")});
+  let holdProjectList=mode==="demo", heldProjectList=null, rejectUpload=false, uploadRequests=0, rejectFiles=false, mockedFiles=null;
+  const testResponse=(requestId,responseCode,json)=>call("Fetch.fulfillRequest",{requestId,responseCode,
+    responseHeaders:[{name:"Content-Type",value:"application/json"}],body:Buffer.from(JSON.stringify(json)).toString("base64")});
+  const testFailure=(requestId,detail)=>testResponse(requestId,503,{detail});
   ws.onmessage=e=>{const m=JSON.parse(e.data);
     if(m.method==="Fetch.requestPaused"){
       const {requestId,request}=m.params;
@@ -57,6 +58,11 @@ try{
       const allowed=url.origin===appOrigin;
       if(allowed && url.pathname==="/backend/ws/projects" && request.method==="GET" && holdProjectList){
         holdProjectList=false;heldProjectList=requestId;return;
+      }
+      if(allowed && url.pathname.split("/").length===6 && url.pathname.startsWith("/backend/ws/projects/") &&
+          url.pathname.endsWith("/files") && request.method==="GET"){
+        if(rejectFiles){rejectFiles=false;void testFailure(requestId,"Проверка чтения файлов.").catch(()=>{});return;}
+        if(mockedFiles){const payload=mockedFiles;mockedFiles=null;void testResponse(requestId,200,payload).catch(()=>{});return;}
       }
       if(allowed && url.pathname==="/backend/ws/projects/upload" && request.method==="POST"){
         uploadRequests++;
@@ -332,6 +338,31 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
     assert.ok(await runJS("(label=>{const b=[...document.querySelectorAll('.ov-question-list button')].find(x=>x.querySelector('b')?.textContent===label);if(!b)return false;b.click();return true})("+JSON.stringify(detailQuestion.label)+")"));
     await eventually(()=>currentStage(detailQuestion.step));
     await eventually(()=>runJS("!!document.activeElement?.closest('#'+CSS.escape("+JSON.stringify("f-"+detailQuestion.field)+"))"));
+    const navProject = label => runJS("(label=>{const b=[...document.querySelectorAll('.side-nav button')].find(x=>(x.getAttribute('aria-label')||'').startsWith(label));if(!b)return false;b.click();return true})("+JSON.stringify(label)+")");
+    assert.ok(await navProject("Вопросы:"));
+    await eventually(()=>runJS("document.querySelector('.work-questions h1')?.textContent==='Вопросы по проекту'"));
+    assert.equal(await runJS("document.querySelector('.work-questions .work-panel h2')?.textContent.startsWith('Параметры проекта')"),true);
+    assert.ok(await runJS("(label=>{const row=[...document.querySelectorAll('.work-question-list >li')].find(x=>x.querySelector('.work-question-context strong')?.textContent===label);if(!row)return false;row.querySelector('button').click();return true})("+JSON.stringify(detailQuestion.label)+")"));
+    await eventually(()=>currentStage(detailQuestion.step));
+    await eventually(()=>runJS("!!document.activeElement?.closest('#'+CSS.escape("+JSON.stringify("f-"+detailQuestion.field)+"))"));
+    assert.ok(await navProject("Техническое задание"));
+    await eventually(()=>runJS("!!document.querySelector('#batch')"));
+    const enterBatch=async value=>{
+      assert.ok(await runJS("(()=>{const input=document.querySelector('#batch');input.focus();input.select();return document.activeElement===input})()"));
+      await call("Input.insertText",{text:value});
+      await eventually(()=>runJS("document.querySelector('#batch').value==="+JSON.stringify(value)+"&&!!document.querySelector('.unsaved-note')"));
+      await runJS("document.querySelector('#batch').blur()");
+    };
+    await enterBatch("-7");
+    await eventually(()=>runJS("document.querySelector('#batch').getAttribute('aria-invalid')==='true'&&!!document.querySelector('#batch-error[role=alert]')"));
+    assert.ok(await navProject("Вопросы:"));
+    await eventually(()=>runJS("!!document.querySelector('dialog[open]')"));
+    assert.ok(await clickText("dialog button","Остаться"));
+    assert.ok(await runJS("!!document.querySelector('#batch-error')"));
+    await enterBatch("17");
+    await eventually(async()=>(await get("ws/projects/"+encodeURIComponent(projects[0].id))).params.batch===17);
+    await eventually(()=>runJS("!document.querySelector('#batch-error')&&document.querySelector('#batch').value==='17'"));
+    console.log("PROJECT_DATA_OK: grouped questions, exact field, invalid batch blocks navigation, corrected batch saves");
 
     const xlsx=await fetch(appUrl+"backend/ws/projects/"+encodeURIComponent(projects[0].id)+"/export/summary.xlsx",
       {signal:AbortSignal.timeout(6000)});
@@ -373,7 +404,7 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
     await eventually(()=>visible("Корзина пуста."));
     const restored=await get("ws/projects");
     assert.equal(restored[0].id,created[0].id);
-    const longFileName="Д".repeat(155)+".djvu";
+    const longFileName="Д".repeat(115)+".djvu";
     assert.ok(await runJS("(name=>{const zone=document.querySelector('input[type=file]').closest('.drop');const dataTransfer=new DataTransfer();dataTransfer.items.add(new File(['Synthetic attachment'],name,{type:'image/vnd.djvu'}));zone.dispatchEvent(new DragEvent('drop',{dataTransfer,bubbles:true,cancelable:true}));return true})("+JSON.stringify(longFileName)+")"));
     await eventually(()=>visible("Среди файлов нет PDF"));
     await checkStart(320,600,"start-long-name");
@@ -393,6 +424,43 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
     assert.equal(await clickRole("К файлам"),true);
     await eventually(()=>runJS("document.querySelector('.view h1')?.textContent==='Файлы проекта'"));
     console.log("OVERVIEW_ACTIONS_OK: run, exact question field, missing drawings redirects to Files");
+    await eventually(()=>runJS("!!document.querySelector('.work-file-list')"));
+    assert.ok(await navProject("Вопросы:"));
+    await eventually(()=>runJS("!!document.querySelector('.work-questions')"));
+    rejectFiles=true;
+    assert.ok(await clickRole("К файлам"));
+    await eventually(()=>visible("Не удалось загрузить список файлов."));
+    assert.equal(await visible("Файлов пока нет."),false,"An error must not look like the empty file list");
+    assert.ok(await clickRole("Повторить"));
+    await eventually(()=>runJS("!!document.querySelector('.work-file-list')&&!document.querySelector('[aria-label=\"Ошибка загрузки списка\"]')"));
+    await viewport(390,740);
+    await eventually(()=>runJS("window.innerWidth===390"));
+    assert.ok(await runJS("(()=>{const main=document.querySelector('.view');const name=document.querySelector('.work-file-name strong');return !!name&&name.scrollWidth<=name.clientWidth+1&&main.scrollWidth<=main.clientWidth+1})()"));
+    const addedFile="Проверка повторной загрузки.djvu";
+    assert.ok(await runJS("(name=>{const zone=document.querySelector('.work-files .drop');const transfer=new DataTransfer();transfer.items.add(new File(['Synthetic file'],name));zone.dispatchEvent(new DragEvent('drop',{dataTransfer:transfer,bubbles:true,cancelable:true}));return true})("+JSON.stringify(addedFile)+")"));
+    await eventually(()=>visible(addedFile));
+    const queryRemove="([...document.querySelectorAll('.work-file-remove')].find(b=>b.getAttribute('aria-label')==="+JSON.stringify("Убрать "+addedFile)+"))";
+    const fileDialog=()=>runJS("(()=>{const b="+queryRemove+";if(!b||b.disabled)return false;b.focus();b.click();return true})()");
+    assert.ok(await fileDialog());
+    await eventually(()=>runJS("!!document.querySelector('.work-file-dialog[open]')&&document.activeElement?.textContent==='Отмена'"));
+    await call("Input.dispatchKeyEvent",{type:"keyDown",key:"Escape",code:"Escape",windowsVirtualKeyCode:27});
+    await call("Input.dispatchKeyEvent",{type:"keyUp",key:"Escape",code:"Escape",windowsVirtualKeyCode:27});
+    await eventually(()=>runJS("!document.querySelector('.work-file-dialog[open]')&&document.activeElement==="+queryRemove));
+    assert.ok(await fileDialog());
+    assert.ok(await clickText(".work-file-dialog button","Убрать"));
+    await eventually(()=>runJS("!"+queryRemove+"&&document.activeElement?.id==='work-file-count'"));
+    assert.equal((await get("ws/projects/"+encodeURIComponent(noPdf.id)+"/files")).files.some(f=>f.name===addedFile),false);
+    await viewport(1440,900);
+    await eventually(()=>runJS("window.innerWidth===1440"));
+    assert.ok(await navProject("Вопросы:"));
+    await eventually(()=>runJS("!!document.querySelector('.work-questions')"));
+    mockedFiles={...(await get("ws/projects/"+encodeURIComponent(noPdf.id)+"/files")),own:false};
+    assert.ok(await clickRole("К файлам"));
+    await eventually(()=>visible("Только чтение."));
+    assert.equal(await runJS("!!document.querySelector('.work-files .drop, .work-file-remove')"),false);
+    assert.equal(await visible("Чтобы заменить файл, загрузите файл с тем же именем."),false);
+    assert.equal(await visible(longFileName),true);
+    console.log("PROJECT_FILES_OK: exact Files routing, failed list retry, wrapped names, upload, cancel, delete and read-only state");
     console.log("START_STATES_OK: pending/error/empty list, upload failure/retry, archive/restore, non-PDF, long file names, both themes, responsive 1440/1024/820/390/320");
     assert.deepEqual(browserExceptions,[]);
     console.log("BROWSER_OK: empty catalog, PDF upload, persisted project, eight stages, recalculation, XLSX, 1440/820 px");

@@ -321,7 +321,7 @@ export default function Page() {
     switch (view?.type) {
       case "overview": return <Overview ov={ov} running={running} onRunAll={runAll} onOpenStep={openStep}
         onProblems={() => go({type: "problems"})} onGo={(type, field) => go({type, field})}/>;
-      case "problems": return <ProblemsView ov={ov} onOpenStep={openStep} onTask={() => go({type: "task"})}/>;
+      case "problems": return <ProblemsView ov={ov} onOpenStep={openStep} onGo={(type, field) => go({type, field})}/>;
       case "step": return <StepView key={[pid, view.part, view.n, draftEpoch].join(":")} pid={pid} part={view.part} n={view.n} focus={focus} setDirty={setDirty} hasDirty={hasDirty} trackSave={trackSave} toast={toast}
         parts={ov.parts} onPart={openPart} calculationVersion={calculationVersion} batchRunning={running}
         onGo={(n, field) => n === "release" ? go({type: "release"}) : openStep(view.part, n, field)}
@@ -337,9 +337,9 @@ export default function Page() {
         onCatalogFiles={() => go({type: "files"})} refreshOverview={() => refresh()}/>;
       case "stock": return <StockView toast={toast} onChanged={() => refresh()}/>;
       case "machines": return <MachinesView toast={toast} onChanged={() => refresh()} onOpenSource={openSource}/>;
-      case "task": return <TaskView key={`${pid}:${draftEpoch}`} ov={ov} toast={toast} trackSave={trackSave} setDirty={setDirty} focusBatch={view.field === "batch"}
+      case "task": return <TaskView key={`${pid}:${draftEpoch}`} ov={ov} toast={toast} trackSave={trackSave} setDirty={setDirty} focusBatch={view.field === "batch"} onFiles={() => go({type: "files"})}
         onSaveBatch={batch => selection.current.update(pid, id => patch(`/api/ws/projects/${id}`, {batch}), setOv, {mutation: true})}/>;
-      case "files": return <FilesView ov={ov} toast={toast} onChanged={() => refresh()}
+      case "files": return <FilesView key={pid} ov={ov} toast={toast} onChanged={() => refresh()}
         onOpen={(f, warnings) => openSource({file: f.name, file_id: f.id, warnings})}/>;
       case "release": return <ReleaseView ov={ov}/>;
       case "norms": return <NormsView/>;

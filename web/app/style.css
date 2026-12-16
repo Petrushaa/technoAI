@@ -490,6 +490,16 @@ kbd{display:inline-flex;align-items:center;height:20px;padding:0 6px;border-radi
 .info dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 12px;margin:0;font-size:13px;line-height:19px}
 .info dt{color:var(--mut)}
 .info dd{margin:0;overflow-wrap:anywhere}
+.drawing-vision .info,.drawing-vision-fields>div,.drawing-vision-fields dd{min-width:0}
+.drawing-vision .drawing-vision-fields{grid-template-columns:minmax(0,1fr);gap:0}
+.drawing-vision-fields>div{padding-block:10px;border-top:1px solid var(--hl2)}
+.drawing-vision-fields>div:last-child{padding-bottom:0}
+.drawing-vision-fields dt{margin-bottom:3px}
+.drawing-vision-value{display:block;color:var(--tx);font-weight:600;white-space:pre-wrap}
+.drawing-vision-source{display:flex;flex-wrap:wrap;align-items:center;gap:0 10px}
+.drawing-vision-evidence{display:block}
+.drawing-vision-compact{display:none}
+@media (max-width:1360px){.drawing-vision-compact{display:block}}
 .todo,.ai-card{padding:16px;display:grid;gap:10px}
 .todo-h{display:flex;align-items:center;gap:10px}
 .todo p,.ai-card p{color:var(--sec);font-size:13px;line-height:20px}

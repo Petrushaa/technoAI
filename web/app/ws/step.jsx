@@ -14,6 +14,12 @@ import {get, post, put, STEP_VERB, STEP_HINT, fmt} from "../api.mjs";
 const STEP_NAMES = ["Заготовка", "Предварительный маршрут", "Оборудование", "Припуски", "Инструмент", "Режимы резания",
   "Окончательный маршрут", "Норма времени"];
 const READONLY = /:(tsht|tshtk|line)$/;
+const DRAWING_VISION_ACTION = {
+  label: "Распознать чертёж ИИ",
+  effect: "Результат появится на этом этапе. Проверьте распознанные данные по оригиналу.",
+  sharing: "Страницы и текст PDF будут переданы во внешний ИИ-сервис. Продолжайте только если передача этого чертежа разрешена.",
+  confirm: "Передать PDF и распознать",
+};
 
 function AiConsent({action, onCancel, onRun}) {
   const box = useRef(null);
@@ -628,6 +634,13 @@ export default function StepView({pid, part, n, focus, onGo, captureAdvance, cal
     focusReviewField(row);
   };
 
+  const visionButton = !stale && (n === 1 || n === 2) && (
+    <button className="btn wide" type="button" disabled={!!busy}
+      aria-haspopup="dialog" onClick={() => setVisionConsent(true)}>
+      <Icon name="agent"/>{busy === "vision" ? "Читаю чертёж…" : DRAWING_VISION_ACTION.label}
+    </button>
+  );
+
   return <>
   <div ref={reviewRoot} inert={batchRunning || undefined} aria-busy={batchRunning}
     className={"wiz" + (stale ? " stale" : "")}>
@@ -636,6 +649,8 @@ export default function StepView({pid, part, n, focus, onGo, captureAdvance, cal
         setConsent(null);
         void (consent === "part" ? preparePart() : askAgent());
       }}/>}
+    {visionConsent && !stale && <AiConsent action={DRAWING_VISION_ACTION}
+      onCancel={() => setVisionConsent(false)} onRun={() => void readDrawing()}/>}
     <section className="card wiz-head">
       <div className="wh-context">
         <h2 className="wh-part" title={view.part.title}>{view.part.title}</h2>
@@ -663,15 +678,7 @@ export default function StepView({pid, part, n, focus, onGo, captureAdvance, cal
           </dl>
           <button className="btn wide" type="button" onClick={() => onOpenSource({file: view.part.file, page: 1, file_id: part})}>
             <Icon name="pdf"/>Открыть чертёж</button>
-          {(n === 1 || n === 2) && <button className="btn wide" type="button" disabled={!!busy}
-            aria-expanded={visionConsent} onClick={() => setVisionConsent(v => !v)}>
-            <Icon name="agent"/>{busy === "vision" ? "Читаю чертёж…" : "Распознать чертёж ИИ"}
-          </button>}
-          {visionConsent && <div role="group" aria-label="Передача чертежа в ИИ">
-            <p className="reason">Страницы и текст PDF будут переданы во внешний ИИ-сервис. Продолжайте только если передача этого чертежа разрешена.</p>
-            <button type="button" className="btn wide" onClick={readDrawing}>Передать PDF и распознать</button>
-            <button type="button" className="btn wide" onClick={() => setVisionConsent(false)}>Отмена</button>
-          </div>}
+          {visionButton}
           {n === 1 && <button className="btn wide" type="button" disabled={!!busy || stale} onClick={() => setConsent("part")}>
             <Icon name="agent"/>{busy === "draft-part" ? "Предлагаю данные…" : partAction.label}
           </button>}
@@ -679,17 +686,21 @@ export default function StepView({pid, part, n, focus, onGo, captureAdvance, cal
       </aside>
 
       <div className="wiz-main">
-        {view.drawing_vision && <StageBlock className="card" bodyClass="info" title="Чертёж: распознано ИИ, нужна сверка">
+        {visionButton && <div className="drawing-vision-compact">{visionButton}</div>}
+        {view.drawing_vision && <StageBlock className="card drawing-vision" bodyClass="info" title="Чертёж: распознано ИИ, нужна сверка">
           <p>Листов обработано: {view.drawing_vision.pages_analyzed} из {view.drawing_vision.total_pages}. Не используйте непроверенные размеры для производства.</p>
           {(view.drawing_vision.warnings || []).map((w, i) => <p className="reason" key={i}>{w}</p>)}
-          <dl>{(view.drawing_vision.fields || []).map((f, i) => {
+          <dl className="drawing-vision-fields">{(view.drawing_vision.fields || []).map((f, i) => {
             const row = ocrDisplay(f);
             return <div key={i}>
               <dt>{f.label}</dt>
-              <dd>{row.value}<br/>
-                <Source s={{file: view.part.file, page: f.page, file_id: part, excerpt: row.evidence}} onOpen={onOpenSource}/>
-                {row.evidence && <span className="reason"> {row.evidence}</span>}
-                {row.confidence && <span className="reason"> · {({clear: "читается", uncertain: "сомнительно"})[row.confidence] || row.confidence}</span>}
+              <dd>
+                <span className="drawing-vision-value">{row.value}</span>
+                <div className="drawing-vision-source">
+                  <Source s={{file: view.part.file, page: f.page, file_id: part, excerpt: row.evidence}} onOpen={onOpenSource}/>
+                  {row.confidence && <span className="reason">{({clear: "читается", uncertain: "сомнительно"})[row.confidence] || row.confidence}</span>}
+                </div>
+                {row.evidence && <span className="reason drawing-vision-evidence">{row.evidence}</span>}
               </dd>
             </div>;
           })}</dl>

@@ -50,6 +50,8 @@ try{
   ws=new WebSocket(url); const slots=new Map(), browserExceptions=[];let seq=0, confirmLeave=false, dialogs=0;
   let holdProjectList=mode==="demo", heldProjectList=null, rejectUpload=false, uploadRequests=0, runRequests=0;
   const stageRequests=[];
+  const drawingRequests=[];
+  let drawingStep=null, drawingReload=false;
   let holdBatch=false, heldBatch=null;
   const reply=(requestId,payload,status=200)=>call("Fetch.fulfillRequest",{requestId,responseCode:status,
     responseHeaders:[{name:"Content-Type",value:"application/json"}],body:Buffer.from(JSON.stringify(payload)).toString("base64")});
@@ -70,6 +72,15 @@ try{
         stageRequests.push({requestId,path:url.pathname,body:request.postData?JSON.parse(request.postData):null});
         return; // Always held for a synthetic response, never forwarded to an external model.
       }
+      if(allowed && url.pathname.endsWith("/drawing-vision") && request.method==="POST"){
+        drawingRequests.push({requestId,body:request.postData?JSON.parse(request.postData):null});
+        return; // A synthetic result only: never forward this request to an external model.
+      }
+      if(allowed && drawingReload && url.pathname.endsWith("/steps/1") && request.method==="GET"){
+        drawingReload=false;
+        void reply(requestId,drawingStep).catch(()=>{});
+        return;
+      }
       if(allowed && url.pathname==="/backend/ws/projects/upload" && request.method==="POST"){
         uploadRequests++;
         if(rejectUpload){rejectUpload=false;void testFailure(requestId,"Проверка: сервер временно недоступен.").catch(()=>{});return;}
@@ -80,7 +91,7 @@ try{
 if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJavaScriptDialog",{accept:confirmLeave}).catch(()=>{});}if(m.method==="Runtime.exceptionThrown")browserExceptions.push(m.params.exceptionDetails.text);if(m.id&&slots.has(m.id)){const r=slots.get(m.id);slots.delete(m.id);m.error?r.reject(m.error):r.resolve(m.result);}};
   await Promise.race([new Promise((ok,no)=>{ws.onopen=ok;ws.onerror=no;}),sleep(6000).then(()=>{throw new Error("CDP websocket failed to connect");})]);
   console.log("Browser smoke: debugger connected");
-  const call=(method,params={})=>new Promise((resolve,reject)=>{const id=++seq;const finish=()=>clearTimeout(timer);const timer=setTimeout(()=>{slots.delete(id);reject(new Error("CDP "+method+" timed out"));},5000);slots.set(id,{resolve:v=>{finish();resolve(v)},reject:e=>{finish();reject(e)}});ws.send(JSON.stringify({id,method,params}));});
+  const call=(method,params={})=>new Promise((resolve,reject)=>{const id=++seq;const finish=()=>clearTimeout(timer);const timer=setTimeout(()=>{slots.delete(id);reject(new Error("CDP "+method+" timed out"));},method==="Page.navigate"?20000:5000);slots.set(id,{resolve:v=>{finish();resolve(v)},reject:e=>{finish();reject(e)}});ws.send(JSON.stringify({id,method,params}));});
   const runJS=async(expression)=>{const r=await call("Runtime.evaluate",{expression,returnByValue:true});if(r.exceptionDetails)throw new Error(JSON.stringify(r.exceptionDetails));return r.result.value;};
   await call("Fetch.enable",{patterns:[{urlPattern:"http*"}]});
   await call("Runtime.enable");
@@ -608,6 +619,49 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
     await eventually(()=>currentStage(1));
     await checkStageAssistant();
     await checkLayout(390,800,"demo-step-phone");
+    const drawingButton=".drawing-vision-compact button";
+    const drawingMainBox=()=>runJS("Array.from(['.wiz-head','.wiz-body','.wiz-main'],s=>document.querySelector(s).getBoundingClientRect().toJSON())");
+    const beforeDrawing=await drawingMainBox();
+    assert.ok(await tap(drawingButton));
+    await eventually(()=>runJS("!!document.querySelector('dialog.ai-consent[open]')"));
+    assert.deepEqual(await drawingMainBox(),beforeDrawing,"Opening consent must not move the stage layout");
+    assert.ok(await clickText("dialog.ai-consent button","Отмена"));
+    await eventually(()=>runJS("!document.querySelector('dialog.ai-consent[open]')"));
+    assert.equal(drawingRequests.length,0,"Cancellation must not send a drawing");
+
+    const field=(label,value)=>({label,value,confidence:"uncertain",page:1,evidence:"Цитата из учебного чертежа"});
+    const drawing_vision={pages_analyzed:1,total_pages:1,warnings:["Тестовое распознавание"],
+      fields:[field("Наружный диаметр", "40 мм"),field("Техническое требование", "Д".repeat(220)),field("Материал","Сталь")]};
+    const drawingPart=overview.parts[0].id;
+    drawingStep={...await get("ws/projects/"+encodeURIComponent(projects[0].id)+"/parts/"+encodeURIComponent(drawingPart)+"/steps/1"),drawing_vision};
+    assert.ok(await tap(drawingButton));
+    await eventually(()=>runJS("!!document.querySelector('dialog.ai-consent[open]')"));
+    assert.ok(await clickText("dialog.ai-consent button","Передать PDF и распознать"));
+    await eventually(()=>drawingRequests.length===1);
+    assert.deepEqual(drawingRequests[0].body,{allow_external:true});
+    drawingReload=true;
+    await reply(drawingRequests[0].requestId,{drawing_vision});
+    await eventually(()=>visible("Тестовое распознавание"));
+    for (const width of [390,820,1280,1366,1440]) {
+      await checkLayout(width,800,"drawing-ocr-"+width);
+      const fit=await runJS(`(()=>{
+        const list=document.querySelector(".drawing-vision-fields");
+        const rows=[...list.children], box=list.getBoundingClientRect();
+        const rectangles=rows.map(row=>row.getBoundingClientRect());
+        const buttons=[...document.querySelectorAll('button[aria-haspopup="dialog"]')]
+          .filter(b=>b.textContent.trim()==="Распознать чертёж ИИ"&&b.getClientRects().length);
+        return rows.length===3&&buttons.length===1&&rectangles.every((r,i)=>
+          Math.abs(r.width-box.width)<1&&(!i||r.top>=rectangles[i-1].bottom))&&
+          rows.every(row=>row.scrollWidth<=row.clientWidth+1&&row.querySelector("button.src"));
+      })()`);
+      assert.ok(fit,"OCR fields and sources must fit and stack at "+width+"px");
+    }
+    await viewport(390,800);
+    assert.ok(await tap(".drawing-vision summary"));
+    await eventually(()=>runJS("!document.querySelector('.drawing-vision').open"));
+    assert.ok(await tap(".drawing-vision summary"));
+    await eventually(()=>runJS("document.querySelector('.drawing-vision').open"));
+    console.log("DRAWING_LAYOUT_OK: consent, OCR result and source links at 390–1440 px");
     assert.ok(await tap(".stage-picker summary"));
     assert.ok(await runJS("(()=>{const menu=document.querySelector('.stage-menu').getBoundingClientRect();return menu.left>=0&&menu.right<=window.innerWidth&&menu.height>0})()"));
     if(!(await openStage(8))) throw new Error("Cannot navigate to stage eight");

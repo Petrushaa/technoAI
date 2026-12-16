@@ -618,6 +618,8 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
     assert.ok(await openStage(1));
     await eventually(()=>currentStage(1));
     await checkStageAssistant();
+    assert.ok(await openStage(1));
+    await eventually(()=>currentStage(1));
     await checkLayout(390,800,"demo-step-phone");
     const drawingButton=".drawing-vision-compact button";
     const drawingMainBox=()=>runJS("Array.from(['.wiz-head','.wiz-body','.wiz-main'],s=>document.querySelector(s).getBoundingClientRect().toJSON())");

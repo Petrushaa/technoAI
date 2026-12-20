@@ -115,4 +115,3 @@ def test_p1_live_provider(client, project_p1):
     assert client.get(part + "/steps/2").json()["operations"] == before
     _save_and_export(client, project_p1)
     print("LIVE_P1_OK: real model reply; route saved; draft XLSX checked")
-

@@ -5,7 +5,7 @@ from hashlib import sha256
 
 from fastapi import APIRouter, File, Form, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
-from pydantic import BaseModel, Field, StrictBool, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
 from .workspace import Workspace, STEPS, UPLOAD_LIMIT
 
@@ -39,6 +39,8 @@ class ModelConsent(BaseModel):
 
 
 class StageQuestion(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     question: str = Field(min_length=1, max_length=1200)
     allow_external: StrictBool = False
     include_fields: StrictBool = False

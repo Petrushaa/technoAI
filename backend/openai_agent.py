@@ -112,7 +112,10 @@ def client(s):
     if s.get("proxy"):
         import httpx
         http = httpx.Client(proxy=s["proxy"], timeout=s["timeout"])
-    return OpenAI(api_key=s["key"], base_url=s["base_url"], timeout=s["timeout"], max_retries=1, http_client=http)
+    # The SDK reads OPENAI_BASE_URL itself when passed None; an explicitly
+    # empty variable then becomes a relative URL instead of the default.
+    endpoint = s["base_url"] or "https://api.openai.com/v1"
+    return OpenAI(api_key=s["key"], base_url=endpoint, timeout=s["timeout"], max_retries=1, http_client=http)
 
 
 def ask(packet, *, _client=None):

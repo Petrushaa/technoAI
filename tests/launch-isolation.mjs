@@ -15,6 +15,7 @@ export function testSettings(baseEnv, root, work, mode) {
     PYTHONDONTWRITEBYTECODE: "1",
     PYTHONUNBUFFERED: "1",
     OPENAI_API_KEY: "",
+    TECHNOAI_TEST_LIVE_P1: "0",
     OPENAI_BASE_URL: "",
     OPENAI_MODEL: "",
     OPENAI_PROXY: "",
@@ -39,7 +40,13 @@ export async function makeTestWorkspace(root, mode, {includeTests = false} = {})
     if (dirname(resolve(work)) !== resolve(tmpdir()) || !basename(work).startsWith(prefix)) {
       throw new Error("Refusing to remove unexpected test workspace");
     }
-    await rm(work, {recursive: true, force: true, maxRetries: 5, retryDelay: 200});
+    try {
+      await rm(work, {recursive: true, force: true, maxRetries: 5, retryDelay: 200});
+    } catch (error) {
+      if (process.platform !== "win32" || !["EBUSY", "EPERM"].includes(error.code) ||
+          !resolve(error.path || work).startsWith(join(resolve(work), "technoai-smoke-"))) throw error;
+      console.warn("Windows retained a locked temporary browser profile; no working data or .env was copied.");
+    }
   };
   try {
     await Promise.all(["web", "backend", "input", "data", "demo"].map(f => mkdir(join(work, f))));

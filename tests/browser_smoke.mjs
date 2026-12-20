@@ -1,7 +1,7 @@
 // Start from the isolated launcher: node Launch-TechnoAI.mjs --browser-test.
 import {spawn} from "node:child_process";
 import assert from "node:assert/strict";
-import {mkdtemp,readFile,rm,writeFile} from "node:fs/promises";
+import {mkdtemp,readdir,readFile,rm,writeFile} from "node:fs/promises";
 import {existsSync,realpathSync} from "node:fs";
 import {basename,join,resolve,sep} from "node:path";
 import {tmpdir} from "node:os";
@@ -9,6 +9,7 @@ import {DEMO_PDF} from "./launch-isolation.mjs";
 
 const work=process.env.TECHNOAI_TEST_WORKSPACE;
 const mode=process.env.TECHNOAI_BROWSER_MODE;
+const live=process.env.TECHNOAI_BROWSER_LIVE_P1==="1";
 const port=Number(process.env.TECHNOAI_WEB_PORT);
 if (!work || realpathSync(work)!==realpathSync(process.cwd()) || !basename(work).startsWith("technoai-check-") ||
     process.env.TECHNOAI_REVIEW_DB!==join(work,"data","reviews.sqlite3") ||
@@ -27,7 +28,7 @@ const appUrl="http://127.0.0.1:"+port+"/";
 const appOrigin=new URL(appUrl).origin;
 const dir=await mkdtemp(join(work,"technoai-smoke-"));
 let browserError="";
-const child=spawn(browser,["--headless=new","--disable-gpu","--no-first-run","--disable-extensions","--remote-debugging-port=0","--user-data-dir="+dir,"--disable-background-networking","--disable-component-update","about:blank"],{stdio:["ignore","ignore","pipe"],windowsHide:true});
+const child=spawn(browser,["--headless=new","--disable-gpu","--no-first-run","--disable-extensions","--remote-debugging-port=0","--user-data-dir="+dir,"--disable-background-networking","--disable-background-mode","--disable-features=msEdgeStartupBoost","--disable-component-update","about:blank"],{stdio:["ignore","ignore","pipe"],windowsHide:true});
 child.stderr.on("data",b=>{browserError=(browserError+b.toString()).slice(-2500)});
 child.on("error",e=>{browserError=e.message});
 const browserDone=new Promise(done=>{child.once("close",done);child.once("error",done)});
@@ -48,7 +49,7 @@ try{
   const targets=await eventually(async()=>{const r=await fetch(host+"/json/list",{signal:AbortSignal.timeout(2000)}); if(!r.ok)return null;const t=await r.json();return t.some(x=>x.type==="page"&&x.url.startsWith("about:blank"))?t:null;},14000);
   const url=targets.find(t=>t.type==="page"&&t.url.startsWith("about:blank")).webSocketDebuggerUrl;
   ws=new WebSocket(url); const slots=new Map(), browserExceptions=[];let seq=0, confirmLeave=false, dialogs=0;
-  let holdProjectList=mode==="demo", heldProjectList=null, rejectUpload=false, uploadRequests=0, runRequests=0;
+  let holdProjectList=mode==="demo"&&!live, heldProjectList=null, rejectUpload=false, uploadRequests=0, runRequests=0;
   const stageRequests=[];
   const drawingRequests=[];
   let drawingStep=null, drawingReload=false;
@@ -70,7 +71,13 @@ try{
       }
       if(allowed && /\/steps\/\d+\/(ask-question|agent-ask)$/.test(url.pathname) && request.method==="POST"){
         stageRequests.push({requestId,path:url.pathname,body:request.postData?JSON.parse(request.postData):null});
-        return; // Always held for a synthetic response, never forwarded to an external model.
+        if (live) {
+          const onlyDemoQuestion = stageRequests.length===1 && url.pathname.endsWith("/steps/2/ask-question")
+            && stageRequests[0].body?.include_fields===false;
+          void (onlyDemoQuestion ? call("Fetch.continueRequest",{requestId})
+            : call("Fetch.failRequest",{requestId,errorReason:"BlockedByClient"})).catch(()=>{});
+        }
+        return; // Only the explicit live P1 mode may forward one synthetic-data question.
       }
       if(allowed && url.pathname.endsWith("/drawing-vision") && request.method==="POST"){
         drawingRequests.push({requestId,body:request.postData?JSON.parse(request.postData):null});
@@ -140,7 +147,71 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
   const currentStage=n=>runJS("document.querySelector('.stage-picker [aria-current=step]')?.dataset.stage==='"+n+"'");
   await call("Page.navigate",{url:appUrl});
   await checkLayout(1440,900,"start");
-  if(mode==="demo"){
+  if(live){
+    const tap = q => runJS("(q=>{const e=document.querySelector(q);if(!e||e.disabled)return false;e.click();return true})("+JSON.stringify(q)+")");
+    const findRole = label => eventually(()=>clickRole(label));
+    const input="#start-order-title";
+    await eventually(()=>visible("Сохранённых проектов пока нет."));
+    await eventually(()=>runJS("!!document.querySelector("+JSON.stringify(input)+")"));
+    const name=await runJS("(()=>{const l=[...document.querySelectorAll('label')].find(x=>x.textContent.trim()==='Название проекта');return l?.control?.id?'#'+CSS.escape(l.control.id):null})()");
+    assert.ok(name && await typeInto(name,"Учебный вал"));
+    const {root}=await call("DOM.getDocument");
+    const {nodeId}=await call("DOM.querySelector",{nodeId:root.nodeId,selector:"input[type=file]"});
+    assert.ok(nodeId);
+    await call("DOM.setFileInputFiles",{nodeId,files:[fixture]});
+    await eventually(()=>visible(DEMO_PDF));
+    await findRole("Создать проект");
+    await findRole("Рассчитать черновики");
+    await eventually(()=>visible("Пересчитать черновики"),45000);
+    await eventually(()=>tap(".side-nav .partnav"));
+    await eventually(()=>currentStage(1));
+    assert.ok(await openStage(2));
+    await eventually(()=>currentStage(2));
+    await eventually(()=>tap(".stage-chat-trigger"));
+    assert.ok(await typeValue(".stage-question-form textarea","Что проверить перед черновым точением наружной поверхности вала? Назови два пункта без числовых норм."));
+    await eventually(()=>tap(".stage-question-send"));
+    await eventually(()=>runJS("!!document.querySelector('.stage-chat-model, .stage-chat-log [role=alert]')"),70000);
+    if(await runJS("!!document.querySelector('.stage-chat-log [role=alert]')")) throw new Error("Live assistant returned an error");
+    assert.equal(stageRequests.length,1);
+    assert.equal(stageRequests[0].body.include_fields,false);
+    assert.equal(stageRequests[0].body.allow_external,true);
+    const model=await runJS("document.querySelector('.stage-chat-model').textContent.trim()");
+    assert.ok(model && !model.includes("Справка TechnoAI"));
+    assert.ok(await runJS("/точен|поверхност/i.test(document.querySelector('.stage-chat-exchange p:last-child span').textContent)"));
+    assert.ok(await tap(".stage-chat-head button"));
+    await findRole("Добавить операцию");
+    assert.ok(await typeInto(".ops-edit .orow:last-child input.text","Черновое точение вала"));
+    assert.equal(await runJS("document.querySelector('.ops-foot button.primary').disabled"),true);
+    assert.ok(await runJS("(()=>{const s=document.querySelector('.ops-edit .orow:last-child select');if(!s)return false;s.value='turn';s.dispatchEvent(new Event('change',{bubbles:true}));return s.value==='turn'})()"));
+    await findRole("Сохранить маршрут");
+    await eventually(()=>runJS("!document.body.innerText.includes('Маршрут изменён и ещё не сохранён')"));
+    await call("Page.reload");
+    await eventually(()=>tap(".side-nav .partnav"));
+    await eventually(()=>runJS("!!document.querySelector('.stage-picker [aria-current=step]')"));
+    if(!await currentStage(2))assert.ok(await openStage(2));
+    await eventually(()=>runJS("[...document.querySelectorAll('.ops-edit input.text')].filter(e=>e.value==='Черновое точение вала'&&e.closest('.orow').querySelector('select').value==='turn').length===1"));
+    await findRole("Сводная Тшт и Тпз");
+    await eventually(()=>visible("Документы выгрузятся с пометкой"));
+    await call("Browser.setDownloadBehavior",{behavior:"allow",downloadPath:dir});
+    await findRole("Скачать сводную XLSX");
+    const downloaded=await eventually(async()=>{
+      const entries=await readdir(dir);
+      return entries.find(name=>name.endsWith(".xlsx"));
+    });
+    const data=await readFile(join(dir,downloaded));
+    assert.equal(data.subarray(0,2).toString(),"PK");
+    const verify=spawn(process.env.TECHNOAI_TEST_PYTHON,["-B","-c",[
+      "import sys,openpyxl",
+      "w=openpyxl.load_workbook(sys.argv[1],read_only=True,data_only=True)",
+      "sheet=list(w['Тшт и Тпз'].values)",
+      "rows=[r for r in sheet if len(r)>2 and r[2]=='Черновое точение вала']",
+      "assert 'ЧЕРНОВИК' in sheet[1][1] and len(rows)==1 and all(rows[0][i] in (None,'') for i in (7,8,9))",
+      "assert any(r[0]==rows[0][0] and r[4]=='Требует сверки' for r in w['Покрытие деталей'].values)",
+    ].join("\n"),join(dir,downloaded)],{stdio:"inherit",windowsHide:true});
+    await new Promise((ok,no)=>{verify.once("error",no);verify.once("exit",code=>code===0?ok():no(new Error("Downloaded XLSX failed verification")));});
+    assert.deepEqual(browserExceptions,[]);
+    console.log("BROWSER_LIVE_P1_OK: stage 2 real model, saved operation after reload, downloaded draft XLSX verified");
+  } else if(mode==="demo"){
     // Real UI on a fresh profile and empty catalog: upload the bundled synthetic PDF.
     await eventually(()=>runJS("document.querySelector('#start-order-title')?.textContent==='Новый заказ'"));
     await eventually(()=>runJS("document.querySelector('.start-top img.brand-mark')?.naturalWidth===48"));
@@ -826,6 +897,12 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
   if(child.exitCode===null && child.signalCode===null)child.kill();
   ws?.close();
   await Promise.race([browserDone,sleep(1000)]);
-  if(resolve(dir).startsWith(resolve(work)+sep+"technoai-smoke-"))
-    await rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200});
+  if(resolve(dir).startsWith(resolve(work)+sep+"technoai-smoke-")) {
+    try { await rm(dir,{recursive:true,force:true,maxRetries:3,retryDelay:200}); }
+    catch (error) {
+      // Let the parent retry cleanup; don't mask the browser test result.
+      if (process.platform !== "win32" || !["EBUSY","EPERM"].includes(error.code)) throw error;
+      console.warn("Temporary browser profile is still locked; the launcher will retry cleanup.");
+    }
+  }
 }

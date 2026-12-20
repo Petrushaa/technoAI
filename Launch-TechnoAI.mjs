@@ -1,9 +1,11 @@
 import {spawn} from "node:child_process";
+import {randomUUID} from "node:crypto";
 import {existsSync} from "node:fs";
-import {readdir} from "node:fs/promises";
+import {readFile, readdir} from "node:fs/promises";
 import {createConnection} from "node:net";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
+import {parseEnv} from "node:util";
 import {setTimeout as delay} from "node:timers/promises";
 import {makeTestWorkspace, processGroup, testSettings} from "./tests/launch-isolation.mjs";
 
@@ -14,8 +16,10 @@ const py = process.platform === "win32" ? join(root, ".venv", "Scripts", "python
   : join(root, ".venv", "bin", "python");
 const python = existsSync(py) ? py : (process.platform === "win32" ? "python" : "python3");
 const args = new Set(process.argv.slice(2));
-const browserTest = args.has("--browser-test");
-const checkLocal = args.has("--check-local");
+const browserLive = args.has("--browser-live-p1");
+const browserTest = args.has("--browser-test") || browserLive;
+const submission = args.has("--check-submission");
+const checkLocal = args.has("--check-local") || submission;
 const verify = checkLocal || browserTest || args.has("--verify");
 const kit = args.has("--case-kit") || (browserTest && process.env.TECHNOAI_TEST_ENGINEERING === "1");
 const empty = args.has("--empty-catalog") || (browserTest && process.env.TECHNOAI_TEST_EMPTY === "1");
@@ -109,6 +113,13 @@ async function runLocalTests(work, env) {
     {cwd: work, env});
   await group.result(js, "Node regressions");
 
+  if (submission) {
+    const submissionTests = ["test_submission_p1.py", "test_stage_question.py", "test_e2e_review_regressions.py"];
+    const suite = group.start(python, ["-B", "-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider",
+      ...submissionTests.map(name => join("tests", name))], {cwd: work, env});
+    await group.result(suite, "Python integration tests including P1", 180000);
+    return;
+  }
   console.log("LOCAL_PYTHON: unittest " + pythonTests.join(", ") + " (not the full pytest suite)");
   const code = [
     "import sys, unittest",
@@ -122,6 +133,19 @@ async function runLocalTests(work, env) {
   await group.result(py, "Python unittest");
 }
 
+async function assertNoPublicSecret(dir, marker) {
+  let checked = 0;
+  for (const entry of await readdir(dir, {withFileTypes: true})) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) checked += await assertNoPublicSecret(path, marker);
+    else if (entry.isFile()) {
+      if ((await readFile(path)).includes(marker)) throw new Error("Synthetic server secret reached public build assets");
+      checked += 1;
+    }
+  }
+  return checked;
+}
+
 async function runCheck() {
   const mode = kit ? "kit" : empty || browserTest ? "empty" : "demo";
   console.log("TechnoAI: building a separate test copy with no working data or API keys");
@@ -129,13 +153,29 @@ async function runCheck() {
   const env = testSettings(process.env, root, workspace.work, mode);
   if (checkLocal) await runLocalTests(workspace.work, env);
   const next = nextCli(workspace.web);
-  const build = group.start(process.execPath, [next, "build"], {cwd: workspace.web, env});
+  const marker = submission ? "technoai-submission-" + randomUUID() : null;
+  const buildEnv = marker ? {...env, OPENAI_API_KEY: marker, TECHNOAI_PROJECT_DELETE_KEY: marker} : env;
+  const build = group.start(process.execPath, [next, "build"], {cwd: workspace.web, env: buildEnv});
   await group.result(build, "Test production build");
+  if (marker) {
+    const assets = await assertNoPublicSecret(join(workspace.web, ".next", "static"), marker);
+    if (!assets) throw new Error("No public build files checked");
+    console.log("PUBLIC_ASSETS_OK: synthetic server secret absent from " + assets + " files");
+  }
 
   // Both servers bind to port 0: the OS chooses and reserves two free ports.
   // Never connect a test to an already-running instance on an inherited port.
+  const apiEnv = {...env};
+  if (browserLive) {
+    const path = join(root, ".env");
+    const dotenv = existsSync(path) ? parseEnv((await readFile(path, "utf8")).replace(/^\uFEFF/, "")) : {};
+    for (const key of ["OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_MODEL", "OPENAI_PROXY", "OPENAI_TIMEOUT"]) {
+      if (process.env[key] !== undefined || dotenv[key] !== undefined) apiEnv[key] = process.env[key] ?? dotenv[key];
+    }
+    if (!apiEnv.OPENAI_API_KEY?.trim()) throw new Error("Missing local API key for the live P1 browser check");
+  }
   const api = group.start(python, ["-m", "uvicorn", "backend.main:app", "--host", "127.0.0.1", "--port", "0"],
-    {cwd: workspace.work, env, capture: true});
+    {cwd: workspace.work, env: apiEnv, capture: true});
   const ap = await group.port(api, /Uvicorn running on http:\/\/127\.0\.0\.1:(\d+)/, "Test API");
   await awaitHealth(local(ap) + "/api/health", [api]);
   const webEnv = {...env, TECHNOAI_API_PORT: String(ap)};
@@ -144,11 +184,13 @@ async function runCheck() {
   const wp = await group.port(site, /\bLocal:\s+http:\/\/127\.0\.0\.1:(\d+)/, "Test web server");
   await awaitHealth(local(wp) + "/backend/health", [api, site]);
   await verifyHttp(local(wp), mode);
-  if (checkLocal) console.log("CHECK_LOCAL_OK: Node regressions, selected Python unittest, production build and demo API. Full pytest not run.");
+  if (submission) console.log("CHECK_SUBMISSION_OK: Node, Python P1 regressions, production build and demo HTTP smoke. Live AI is separate.");
+  else if (checkLocal) console.log("CHECK_LOCAL_OK: Node regressions, selected Python unittest, production build and demo API. Full pytest not run.");
   if (browserTest) {
     const worker = group.start(process.execPath, [join(root, "tests", "browser_smoke.mjs")], {cwd: workspace.work,
       env: {...webEnv, TECHNOAI_WEB_PORT: String(wp), TECHNOAI_BROWSER_MODE: kit ? "kit" : "demo",
-        TECHNOAI_BROWSER_FIXTURE: workspace.demo, TECHNOAI_TEST_WORKSPACE: workspace.work}});
+        TECHNOAI_BROWSER_FIXTURE: workspace.demo, TECHNOAI_TEST_WORKSPACE: workspace.work,
+        TECHNOAI_BROWSER_LIVE_P1: browserLive ? "1" : "0", TECHNOAI_TEST_PYTHON: python}});
     await group.result(worker, "Browser checks", 125000);
   }
 }
@@ -183,6 +225,7 @@ async function runApp() {
 try {
   if (!existsSync(nextCli(web))) throw new Error("Missing Next.js dependencies. See README.md.");
   if (checkLocal && (kit || empty || browserTest)) throw new Error("Run --check-local separately from kit, empty-catalog and browser checks");
+  if (browserLive && (kit || empty)) throw new Error("Live P1 uses only the bundled demo PDF");
   if (kit && empty) throw new Error("Choose either --case-kit or --empty-catalog");
   if (!verify && (kit || empty)) throw new Error("--case-kit and --empty-catalog require --verify or --browser-test");
   if (verify) await runCheck();

@@ -755,6 +755,7 @@ a.btn{text-decoration:none}
 .stage-chat-message{margin:0;padding:8px 10px;display:grid;gap:4px;background:var(--sunk);border-radius:8px;font-size:13px}
 .stage-chat-message:first-child{background:var(--acc-soft)}
 .stage-chat-message span{overflow-wrap:anywhere;white-space:pre-wrap}
+.stage-chat-model{font-weight:400;overflow-wrap:anywhere}
 .stage-question-form{display:grid;gap:7px;min-width:0;max-height:52dvh;overflow-y:auto;overscroll-behavior:contain;padding:10px 12px 12px;border-top:1px solid var(--hl2)}
 .stage-question-compose{display:grid;grid-template-columns:44px minmax(0,1fr) 44px;align-items:end;gap:6px;min-width:0}
 .stage-question-compose textarea{field-sizing:content;min-width:0;width:100%;height:auto;min-height:44px;max-height:84px;resize:none;line-height:20px;padding:11px 10px}

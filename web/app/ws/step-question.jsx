@@ -71,7 +71,7 @@ export default function StepQuestion({base, n, partTitle, stageTitle, disabled, 
       const r = await post(`${base}/steps/${n}/ask-question`, {
         question: text, allow_external: true, include_fields: includeFields,
       });
-      setMessages(items => [...items, {question: text, answer: r.answer}]);
+      setMessages(items => [...items, {question: text, answer: r.answer, model: r.model}]);
       setQuestion("");
       setIncludeFields(false);
     } catch (e) { setError(e.message); }
@@ -99,7 +99,7 @@ export default function StepQuestion({base, n, partTitle, stageTitle, disabled, 
         {!messages.length && !pending && <p className="reason">Задайте вопрос о текущем этапе. Ответ не меняет проект.</p>}
         {messages.map((m, i) => <div className="stage-chat-exchange" key={i} ref={!pending && !error && i === messages.length - 1 ? latest : null}>
           <p className="stage-chat-message"><b>Вы</b><span>{m.question}</span></p>
-          <p className="stage-chat-message"><b>ИИ</b><span>{m.answer}</span></p>
+          <p className="stage-chat-message"><b>ИИ{m.model && <small className="stage-chat-model"> · {m.model}</small>}</b><span>{m.answer}</span></p>
         </div>)}
         {pending && <p className="stage-chat-message" ref={latest}><b>Вы</b><span>{question.trim()}</span></p>}
         {error && <p className="stage-chat-message err" role="alert" ref={latest}>{error} Нажмите стрелку, чтобы повторить.</p>}

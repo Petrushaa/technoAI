@@ -16,7 +16,10 @@ def test_free_question_has_explicit_consent_optional_context_and_no_writes(clien
     created = client.post("/api/ws/projects/upload", data={"name": "QA"},
                           files={"files": ("private-drawing.pdf", stream.getvalue(), "application/pdf")}).json()
     base = f"/api/ws/projects/{created['project']['id']}/parts/{created['parts'][0]['id']}/steps/1"
-    before = client.post(base + "/compute").json()
+    assert client.post(base + "/compute").status_code == 200
+    updated = client.post(base + "/value", json={"field": "mass", "value": 2.5, "note": "SYNTHETIC_NOTE"})
+    assert updated.status_code == 200
+    before = updated.json()
     calls = []
     def answer(question, context):
         calls.append((question, context))
@@ -31,9 +34,19 @@ def test_free_question_has_explicit_consent_optional_context_and_no_writes(clien
     response = client.post(base + "/ask-question", json=payload)
     assert response.status_code == 200 and response.json()["answer"] == "Тестовый ответ"
     assert set(calls[0][1]) == {"stage", "title"}
-    response = client.post(base + "/ask-question", json={**payload, "include_fields":True})
+    preview = client.get(base + "/question-attachment")
+    assert preview.status_code == 200 and preview.headers["cache-control"] == "no-store"
+    contents = preview.json()
+    assert {"label": "Масса детали", "unit": "кг", "value": 2.5} in contents["fields"]
+    assert client.post(base + "/ask-question", json={**payload, "include_fields":True}).status_code == 409
+    assert len(calls) == 1
+    response = client.post(base + "/ask-question", json={
+        **payload, "include_fields":True, "attachment_snapshot": contents["snapshot"],
+    })
     assert response.status_code == 200
-    assert calls[-1][1]["fields"] and "private-drawing.pdf" not in json.dumps(calls[-1][1])
+    assert calls[-1][1]["fields"] == contents["fields"]
+    assert "private-drawing.pdf" not in json.dumps(calls[-1][1])
+    assert "SYNTHETIC_NOTE" not in json.dumps(calls[-1][1])
     assert client.get(base).json()["fields"] == before["fields"]
     assert client.get(base).json()["remarks"] == before["remarks"]
 
@@ -94,12 +107,11 @@ def test_question_attachment_uses_only_selected_part_and_stage(client, monkeypat
     for base in bases:
         ops = {"operations": [{"id": "turn", "number": "005", "title": "Учебное точение", "kind": "turn"}]}
         assert client.put(base + "/operations", json=ops).status_code == 200
-        assert client.post(base + "/steps/7/compute").status_code == 200
-    markers = ("SYNTHETIC_SELECTED_PART", "SYNTHETIC_OTHER_PART")
-    for base, marker in zip(bases, markers):
-        changed = client.post(base + "/steps/7/value", json={"field": "turn:instruction", "value": marker})
+        assert client.post(base + "/steps/1/compute").status_code == 200
+    for base, value in zip(bases, (2.5, 987.125)):
+        changed = client.post(base + "/steps/1/value", json={"field": "mass", "value": value})
         assert changed.status_code == 200
-        assert any(f.get("value") == marker for f in changed.json()["fields"])
+        assert any(f.get("value") == value for f in changed.json()["fields"])
     assert client.post(bases[0] + "/steps/8/compute").status_code == 200
     other_stage = client.post(bases[0] + "/steps/8/value", json={
         "field": "turn:norm_source", "value": "SYNTHETIC_OTHER_STAGE",
@@ -116,18 +128,27 @@ def test_question_attachment_uses_only_selected_part_and_stage(client, monkeypat
     monkeypatch.setattr(openai_agent, "explain", answer)
     monkeypatch.setattr(question_budget, "budget", question_budget.QuestionBudget())
     before = [workspace_api.ws().state(pid, part) for part in (first, second)]
-    result = client.post(bases[0] + "/steps/7/ask-question", json={
-        "question": "Какие данные сверить?", "allow_external": True, "include_fields": True,
-    })
+    base = bases[0] + "/steps/1"
+    preview = client.get(base + "/question-attachment").json()
+    other = client.get(bases[1] + "/steps/1/question-attachment").json()
+    request = {"question": "Какие данные сверить?", "allow_external": True, "include_fields": True}
+    assert client.post(base + "/ask-question", json={**request, "attachment_snapshot": other["snapshot"]}).status_code == 409
+    assert calls == []
+    result = client.post(base + "/ask-question", json={**request, "attachment_snapshot": preview["snapshot"]})
     assert result.status_code == 200
-    assert len(calls) == 1 and calls[0]["stage"] == 7
-    assert calls[0]["fields"] and len(calls[0]["fields"]) <= 24
-    assert all(set(field) == {"label", "value", "unit", "status"} for field in calls[0]["fields"])
+    assert len(calls) == 1 and calls[0]["stage"] == 1
+    assert calls[0]["fields"] == [{"label": "Масса детали", "unit": "кг", "value": 2.5}]
+    assert calls[0]["fields"] == preview["fields"]
     payload = json.dumps(calls[0], ensure_ascii=False)
-    assert markers[0] in payload and markers[1] not in payload
     assert "SYNTHETIC_OTHER_STAGE" not in payload
     assert ".pdf" not in payload
     assert [workspace_api.ws().state(pid, part) for part in (first, second)] == before
+    assert client.post(base + "/value", json={"field": "mass", "value": 3.5}).status_code == 200
+    stale = client.post(base + "/ask-question", json={**request, "attachment_snapshot": preview["snapshot"]})
+    assert stale.status_code == 409
+    assert len(calls) == 1
+    no_fields = client.get(bases[0] + "/steps/2/question-attachment")
+    assert no_fields.status_code == 200 and no_fields.json()["fields"] == []
 
 
 def test_question_sdk_has_no_tools_history_or_provider_storage(monkeypatch):

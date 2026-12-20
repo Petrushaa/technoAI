@@ -44,6 +44,7 @@ class StageQuestion(BaseModel):
     question: str = Field(min_length=1, max_length=1200)
     allow_external: StrictBool = False
     include_fields: StrictBool = False
+    attachment_snapshot: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class TrashAction(BaseModel):
@@ -336,6 +337,70 @@ def agent_ask(pid: str, part: str, n: int):
     return {"result": result, "model": model, "view": ws().step_view(pid, part, n)}
 
 
+# This is a fixed list of typed, engineering fields, not a filter on names
+# imported from documents, user notes, or catalog records.
+_QUESTION_STAGE1_FIELDS = {
+    "mass": ("Масса детали", "кг"),
+    "part_d": ("Наружный диаметр детали", "мм"),
+    "part_l": ("Длина готовой детали", "мм"),
+    "blank_d": ("Диаметр заготовки", "мм"),
+    "blank_l": ("Длина заготовки", "мм"),
+}
+_QUESTION_OP_FIELDS = {
+    6: {"d": ("Диаметр", "мм"), "l": ("Длина", "мм"), "i": ("Число проходов", ""),
+        "v": ("Скорость резания", "м/мин"), "n": ("Частота вращения", "об/мин")},
+    8: {"to": ("Основное время То", "мин"), "tv": ("Вспомогательное время Тв", "мин"),
+        "a": ("Обслуживание и отдых", "%"), "tsht": ("Штучное время Тшт", "мин"),
+        "tpz": ("Подготовительно-заключительное время Тпз", "мин"),
+        "tshtk": ("Штучно-калькуляционное время Тшт-к", "мин")},
+}
+_QUESTION_FIELD_LIMIT = 12
+
+
+def question_attachment(view, n):
+    allowed = _QUESTION_STAGE1_FIELDS if n == 1 else _QUESTION_OP_FIELDS.get(n, {})
+    if not allowed:
+        return []
+    ops = {op["id"]: i for i, op in enumerate(view.get("operations", []), 1)}
+    fields = []
+    for field in view.get("fields", []):
+        value = field.get("value")
+        if (type(value) not in (int, float) or not -1e12 <= value <= 1e12
+                or field.get("kind") != "number" or field.get("context_only")
+                or field.get("status") in ("skipped", "empty")):
+            continue
+        key = field["id"]
+        prefix = ""
+        if n != 1:
+            op = field.get("op")
+            if op not in ops or not key.startswith(op + ":"):
+                continue
+            key = key[len(op) + 1:]
+            prefix = f"Операция {ops[op]} по порядку · "
+        if key in allowed:
+            label, unit = allowed[key]
+            fields.append({"label": prefix + label, "value": value, "unit": unit})
+        if len(fields) >= _QUESTION_FIELD_LIMIT:
+            break
+    return fields
+
+
+def attachment_snapshot(pid, part, n, fields):
+    # Consistency check, not an authorization credential: recompute from the
+    # actual server-side part and never take field values from the caller.
+    content = json.dumps([pid, part, n, fields], ensure_ascii=False, sort_keys=True)
+    return sha256(content.encode("utf-8")).hexdigest()
+
+
+@router.get("/api/ws/projects/{pid}/parts/{part}/steps/{n}/question-attachment")
+def preview_question_attachment(pid: str, part: str, n: int, response: Response):
+    n = step_no(n)
+    view = guard(lambda: ws().step_view(pid, part, n))
+    fields = question_attachment(view, n)
+    response.headers["Cache-Control"] = "no-store"
+    return {"fields": fields, "snapshot": attachment_snapshot(pid, part, n, fields)}
+
+
 @router.post("/api/ws/projects/{pid}/parts/{part}/steps/{n}/ask-question")
 def ask_question(pid: str, part: str, n: int, body: StageQuestion):
     from . import openai_agent, question_budget
@@ -345,23 +410,15 @@ def ask_question(pid: str, part: str, n: int, body: StageQuestion):
     n = step_no(n)
     view = guard(lambda: ws().step_view(pid, part, n))
     context = {"stage": n, "title": view["step"]["title"]}
+    if body.include_fields:
+        fields = question_attachment(view, n)
+        snapshot = attachment_snapshot(pid, part, n, fields)
+        if not fields or not body.attachment_snapshot or not compare_digest(snapshot, body.attachment_snapshot):
+            raise HTTPException(409, "Вложение изменилось или недоступно. Откройте скрепку заново или отправьте только вопрос.")
+        context["fields"] = fields
     glossary = openai_agent.stage_glossary(question, n)
     if glossary is not None:
         return {"answer": glossary, "model": "Справка TechnoAI"}
-    if body.include_fields:
-        def entry(f):
-            value = f["value"]
-            if f["kind"] in ("machine", "tool"):
-                value = next((o["label"] for o in (f.get("options") or []) if o["key"] == value), None)
-            if isinstance(value, str):
-                value = value[:140]
-            if not isinstance(value, (str, int, float)):
-                value = None
-            return {"label": f["label"][:100], "unit": f["unit"], "value": value, "status": f["status"]}
-
-        fields = [f for f in view["fields"] if not f.get("context_only")]
-        context["fields"] = [entry(f) for f in fields[:24]]
-        context["fields_truncated"] = len(fields) > 24
     try:
         with question_budget.budget.slot():
             answer, model = openai_agent.explain(question, context)

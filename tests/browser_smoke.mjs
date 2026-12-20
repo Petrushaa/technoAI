@@ -69,6 +69,10 @@ try{
         runRequests++;
         if(holdBatch){holdBatch=false;heldBatch=requestId;return;}
       }
+      if(allowed && !live && url.pathname.endsWith("/steps/1/question-attachment") && request.method==="GET"){
+        void reply(requestId,{fields:[{label:"Масса детали",value:2.5,unit:"кг"}],snapshot:"a".repeat(64)}).catch(()=>{});
+        return;
+      }
       if(allowed && /\/steps\/\d+\/(ask-question|agent-ask)$/.test(url.pathname) && request.method==="POST"){
         stageRequests.push({requestId,path:url.pathname,body:request.postData?JSON.parse(request.postData):null});
         if (live) {
@@ -373,7 +377,8 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
       await eventually(async()=>await draftText()==="Черновик\n");
       assert.ok(await tap(include));
       assert.equal(await included(),true);
-      assert.match(await describedBy(),/этап и значения полей\. Без файлов и истории\./);
+      await eventually(()=>visible("Точный список вложения"));
+      assert.match(await describedBy(),/этап и значения полей из списка\. Без файлов и истории\./);
       await escape();
       await eventually(triggerFocus);
       assert.equal(await chatOpen(),false);
@@ -427,7 +432,11 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
           await checkLayout(w,h,"stage-chat-"+theme+"-"+w+"x"+h);
           for(const attached of [false,true]){
           if(await included()!==attached) assert.ok(await tap(include));
-          if(attached) await checkLayout(w,h,"stage-chat-fields-"+theme+"-"+w+"x"+h);
+          if(attached) {
+            await eventually(()=>visible("Точный список вложения"));
+            assert.ok(await visible("2.5 кг"));
+            await checkLayout(w,h,"stage-chat-fields-"+theme+"-"+w+"x"+h);
+          }
           const fits=await runJS(`(()=>{
             const node=q=>document.querySelector(q),box=q=>node(q).getBoundingClientRect();
             const p=box('.stage-chat-panel'),close=box('.stage-chat-head button'),form=node('.stage-question-form');
@@ -455,6 +464,7 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
       assert.ok(await tap(include));
       assert.ok(await typeValue(field,"Новый вопрос с полями\nПеренос для проверки\nИ ещё строка"));
       assert.equal(await included(),true);
+      await eventually(()=>visible("Точный список вложения"));
       assert.match(await describedBy(),/значения полей/);
       await sleep(100);
       assert.equal(stageRequests.length,1,"Editing new text did not repeat the successful request");
@@ -464,7 +474,7 @@ if(m.method==="Page.javascriptDialogOpening"){dialogs++;void call("Page.handleJa
       assert.equal(await runJS("document.querySelector('.stage-question-send').matches(':focus-visible')"),true);
       await press(" ","Space",32);
       const second=await eventually(()=>stageRequests[1]);
-      assert.deepEqual(second.body,{question:"Новый вопрос с полями\nПеренос для проверки\nИ ещё строка",allow_external:true,include_fields:true});
+      assert.deepEqual(second.body,{question:"Новый вопрос с полями\nПеренос для проверки\nИ ещё строка",allow_external:true,include_fields:true,attachment_snapshot:"a".repeat(64)});
       await testFailure(second.requestId,"Тестовая ошибка чата.");
       await eventually(()=>runJS("document.querySelector('.stage-chat-log [role=alert]')?.textContent.includes('Тестовая ошибка чата.')"));
       assert.equal(await draftText(),"Новый вопрос с полями\nПеренос для проверки\nИ ещё строка");

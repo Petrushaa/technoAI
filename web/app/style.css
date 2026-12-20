@@ -814,3 +814,8 @@ a.btn{text-decoration:none}
   .side-head .side-toggle{display:none}
   .side-head .only-narrow{display:inline-grid}
 }
+
+.stage-question-preview{padding:7px 9px;border:1px solid var(--line);border-radius:8px;max-height:clamp(44px,14vh,108px);overflow:auto;font-size:12px;line-height:1.35}
+.stage-question-preview p,.stage-question-preview dl{margin:0}
+.stage-question-preview dl>div{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;padding-top:3px}
+.stage-question-preview dt,.stage-question-preview dd{margin:0;overflow-wrap:anywhere}

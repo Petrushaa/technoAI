@@ -1,7 +1,7 @@
 "use client";
 import {useEffect, useId, useRef, useState} from "react";
 import Icon from "./icons";
-import {post} from "../api.mjs";
+import {get, post} from "../api.mjs";
 
 export default function StepQuestion({base, n, partTitle, stageTitle, disabled, blocked}) {
   const panelId = useId();
@@ -9,9 +9,15 @@ export default function StepQuestion({base, n, partTitle, stageTitle, disabled, 
   const inputId = useId();
   const contextId = useId();
   const shareId = useId();
+  const previewId = useId();
   const [open, setOpen] = useState(false);
   const [question, setQuestion] = useState("");
   const [includeFields, setIncludeFields] = useState(false);
+  const [preview, setPreview] = useState(null);
+  const [previewError, setPreviewError] = useState("");
+  const previewRequest = useRef(0);
+  const attach = includeFields && Boolean(preview?.fields?.length);
+  const attachmentPending = includeFields && !preview;
   const [pending, setPending] = useState(false);
   const [messages, setMessages] = useState([]);
   const [error, setError] = useState("");
@@ -61,19 +67,39 @@ export default function StepQuestion({base, n, partTitle, stageTitle, disabled, 
     wasPending.current = pending;
   }, [open, pending, blocked]);
 
+  const toggleAttachment = async () => {
+    const ticket = ++previewRequest.current;
+    setPreview(null);
+    setPreviewError("");
+    setError("");
+    if (includeFields) {
+      setIncludeFields(false);
+      return;
+    }
+    setIncludeFields(true);
+    try {
+      const current = await get(`${base}/steps/${n}/question-attachment`);
+      if (ticket === previewRequest.current) setPreview(current);
+    } catch (e) {
+      if (ticket === previewRequest.current) setPreviewError(e.message);
+    }
+  };
+
   const send = async () => {
     const text = question.trim();
-    if (!open || !text || inFlight.current || disabled || blocked) return;
+    if (!open || !text || inFlight.current || disabled || blocked || attachmentPending) return;
     inFlight.current = true;
     setPending(true);
     setError("");
     try {
       const r = await post(`${base}/steps/${n}/ask-question`, {
-        question: text, allow_external: true, include_fields: includeFields,
+        question: text, allow_external: true, include_fields: attach,
+        ...(attach ? {attachment_snapshot: preview.snapshot} : {}),
       });
       setMessages(items => [...items, {question: text, answer: r.answer, model: r.model}]);
       setQuestion("");
       setIncludeFields(false);
+      setPreview(null);
     } catch (e) { setError(e.message); }
     finally { inFlight.current = false; setPending(false); }
   };
@@ -106,11 +132,22 @@ export default function StepQuestion({base, n, partTitle, stageTitle, disabled, 
       </div>
       <div className="stage-question-form">
         <label className="sr" htmlFor={inputId}>Ваш вопрос</label>
+        {includeFields && <div className="stage-question-preview" id={previewId} aria-live="polite">
+          {previewError ? <p className="err">Не удалось открыть список. Выключите скрепку и попробуйте ещё раз.</p>
+            : !preview ? <p>Проверяю, что можно приложить…</p>
+            : preview.fields.length ? <>
+              <b>Точный список вложения</b>
+              <dl>{preview.fields.map(({label, value, unit}, i) => <div key={i}>
+                <dt>{label}</dt><dd>{String(value)}{unit ? ` ${unit}` : ""}</dd>
+              </div>)}</dl>
+            </> : <p>На этом этапе нет разрешённых значений. Отправится только вопрос и этап.</p>}
+        </div>}
         <div className="stage-question-compose">
           <button className="btn ghost stage-question-attach" type="button" aria-pressed={includeFields}
             aria-label="Приложить значения полей этапа" aria-describedby={shareId}
             title={includeFields ? "Убрать значения полей этапа" : "Приложить значения полей этапа"}
-            disabled={pending || blocked} onClick={() => setIncludeFields(v => !v)}>
+            aria-controls={includeFields ? previewId : undefined}
+            disabled={pending || blocked} onClick={toggleAttachment}>
             <Icon name="clip"/>
           </button>
           <textarea className="inp text" id={inputId} ref={composer} value={question} maxLength={1200} rows={1}
@@ -119,12 +156,12 @@ export default function StepQuestion({base, n, partTitle, stageTitle, disabled, 
           <button className="btn primary stage-question-send" type="button" onClick={send}
             aria-label={pending ? "ИИ отвечает…" : error ? "Повторить отправку" : "Отправить вопрос"}
             aria-describedby={shareId} title={error ? "Повторить отправку" : "Отправить вопрос"}
-            disabled={!question.trim() || pending || disabled || blocked}>
+            disabled={!question.trim() || pending || disabled || blocked || attachmentPending}>
             {pending ? <span className="spin" aria-hidden="true"/> : <Icon name="send"/>}
           </button>
         </div>
         <p className="reason stage-question-share" id={shareId} aria-live="polite">
-          {includeFields ? "Во внешний ИИ: вопрос, этап и значения полей." : "Во внешний ИИ: вопрос и этап."}
+          {attach ? "Во внешний ИИ: вопрос, этап и значения полей из списка." : "Во внешний ИИ: вопрос и этап."}
           {" "}Без файлов и истории.
         </p>
         <span className="stage-chat-sr" role="status">{pending ? "ИИ отвечает…" : ""}</span>
